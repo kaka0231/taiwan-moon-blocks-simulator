@@ -19,6 +19,7 @@ class User(Base):
     google_sub: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True, index=True)
     email: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     is_guest: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_hidden: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     display_name: Mapped[str] = mapped_column(String(64), nullable=False)
     avatar_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     current_streak: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -40,6 +41,7 @@ class StreakRecord(Base):
     streak_count: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     wish_text: Mapped[str | None] = mapped_column(String(200), nullable=True)
     ended_by: Mapped[str] = mapped_column(String(16), nullable=False)  # xiaojiao | yinjiao
+    is_hidden: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     achieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False, index=True)
 
     user: Mapped["User"] = relationship(back_populates="streak_records")

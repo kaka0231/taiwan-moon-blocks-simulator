@@ -47,11 +47,15 @@ def get_leaderboard(
 
     best_by_user: dict[int, tuple[User, int, bool, datetime]] = {}
 
-    # 1. Completed streak records in period (only Google-logged-in users; guests excluded)
+    # 1. Completed streak records in period (exclude guests, hidden users, and hidden records)
     record_query = (
         db.query(StreakRecord, User)
         .join(User, StreakRecord.user_id == User.id)
-        .filter(User.is_guest.is_(False))
+        .filter(
+            User.is_guest.is_(False),
+            User.is_hidden.is_(False),
+            StreakRecord.is_hidden.is_(False),
+        )
     )
     if period_start is not None:
         record_query = record_query.filter(StreakRecord.achieved_at >= period_start)
@@ -64,8 +68,12 @@ def get_leaderboard(
         ):
             best_by_user[user.id] = (user, record.streak_count, False, achieved_at)
 
-    # 2. Active ongoing streaks updated within period (only Google-logged-in users; guests excluded)
-    active_query = db.query(User).filter(User.is_guest.is_(False), User.current_streak > 0)
+    # 2. Active ongoing streaks updated within period (exclude guests and hidden users)
+    active_query = db.query(User).filter(
+        User.is_guest.is_(False),
+        User.is_hidden.is_(False),
+        User.current_streak > 0,
+    )
     if period_start is not None:
         active_query = active_query.filter(User.current_streak_updated_at >= period_start)
 

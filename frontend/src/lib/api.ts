@@ -73,7 +73,7 @@ export interface AdminUserItem {
   id: number;
   display_name: string;
   email: string | null;
-  is_guest: boolean;
+  is_hidden: boolean;
   current_streak: number;
   best_streak: number;
   created_at: string;
@@ -83,16 +83,39 @@ export interface AdminStreakItem {
   id: number;
   user_id: number;
   display_name: string;
-  is_guest: boolean;
+  email: string | null;
+  user_hidden: boolean;
+  is_hidden: boolean;
   streak_count: number;
   wish_text: string | null;
   ended_by: string;
   achieved_at: string;
 }
 
-export interface AdminOverviewResponse {
-  users: AdminUserItem[];
-  streaks: AdminStreakItem[];
+export interface AdminStats {
+  total_users: number;
+  total_streaks: number;
+  hidden_users: number;
+  hidden_streaks: number;
+  legacy_guest_count: number;
+}
+
+export interface AdminStreaksPageResponse {
+  items: AdminStreakItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  stats: AdminStats;
+}
+
+export interface AdminUsersPageResponse {
+  items: AdminUserItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  stats: AdminStats;
 }
 
 const RAW_API_URL = (import.meta.env.VITE_API_URL as string | undefined) || "http://localhost:8000";
@@ -190,7 +213,49 @@ export const api = {
   getLeaderboard: (period: LeaderboardPeriod) =>
     request<LeaderboardResponse>(`/api/leaderboard?period=${period}&limit=20`),
 
-  getAdminOverview: () => request<AdminOverviewResponse>("/api/admin/overview"),
+  getAdminStreaks: (params: {
+    q?: string;
+    visibility?: "all" | "visible" | "hidden";
+    min_streak?: number;
+    sort?: "streak_desc" | "newest";
+    page?: number;
+    page_size?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set("q", params.q);
+    if (params.visibility) qs.set("visibility", params.visibility);
+    if (params.min_streak) qs.set("min_streak", String(params.min_streak));
+    if (params.sort) qs.set("sort", params.sort);
+    if (params.page) qs.set("page", String(params.page));
+    if (params.page_size) qs.set("page_size", String(params.page_size));
+    return request<AdminStreaksPageResponse>(`/api/admin/streaks?${qs.toString()}`);
+  },
+
+  getAdminUsers: (params: {
+    q?: string;
+    visibility?: "all" | "visible" | "hidden";
+    sort?: "streak_desc" | "newest";
+    page?: number;
+    page_size?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set("q", params.q);
+    if (params.visibility) qs.set("visibility", params.visibility);
+    if (params.sort) qs.set("sort", params.sort);
+    if (params.page) qs.set("page", String(params.page));
+    if (params.page_size) qs.set("page_size", String(params.page_size));
+    return request<AdminUsersPageResponse>(`/api/admin/users?${qs.toString()}`);
+  },
+
+  adminToggleHideUser: (userId: number) =>
+    request<{ is_hidden: boolean }>(`/api/admin/users/${userId}/toggle-hide`, {
+      method: "POST",
+    }),
+
+  adminToggleHideStreak: (recordId: number) =>
+    request<{ is_hidden: boolean }>(`/api/admin/streaks/${recordId}/toggle-hide`, {
+      method: "POST",
+    }),
 
   adminResetStreak: (userId: number) =>
     request<{ status: string }>(`/api/admin/users/${userId}/reset-streak`, {
@@ -204,6 +269,11 @@ export const api = {
 
   adminDeleteUser: (userId: number) =>
     request<{ status: string }>(`/api/admin/users/${userId}`, {
+      method: "DELETE",
+    }),
+
+  adminPurgeLegacyGuests: () =>
+    request<{ deleted_guests: number }>("/api/admin/guests", {
       method: "DELETE",
     }),
 };

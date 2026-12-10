@@ -101,7 +101,7 @@ class AdminUserItem(BaseModel):
     id: int
     display_name: str
     email: str | None = None
-    is_guest: bool
+    is_hidden: bool = False
     current_streak: int
     best_streak: int
     created_at: datetime
@@ -111,13 +111,36 @@ class AdminStreakItem(BaseModel):
     id: int
     user_id: int
     display_name: str
-    is_guest: bool
+    email: str | None = None
+    user_hidden: bool = False
+    is_hidden: bool = False
     streak_count: int
     wish_text: str | None = None
     ended_by: str
     achieved_at: datetime
 
 
-class AdminOverviewResponse(BaseModel):
-    users: list[AdminUserItem]
-    streaks: list[AdminStreakItem]
+class AdminStats(BaseModel):
+    total_users: int
+    total_streaks: int
+    hidden_users: int
+    hidden_streaks: int
+    legacy_guest_count: int
+
+
+class AdminStreaksPageResponse(BaseModel):
+    items: list[AdminStreakItem]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    stats: AdminStats
+
+
+class AdminUsersPageResponse(BaseModel):
+    items: list[AdminUserItem]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    stats: AdminStats

@@ -15,11 +15,19 @@ from .leaderboard import router as leaderboard_router
 def ensure_schema_columns() -> None:
     """Safely add newly introduced columns to existing databases (SQLite & PostgreSQL)."""
     inspector = inspect(engine)
-    if "users" in inspector.get_table_names():
+    table_names = set(inspector.get_table_names())
+    if "users" in table_names:
         columns = {col["name"] for col in inspector.get_columns("users")}
-        if "email" not in columns:
-            with engine.begin() as conn:
+        with engine.begin() as conn:
+            if "email" not in columns:
                 conn.execute(text("ALTER TABLE users ADD COLUMN email VARCHAR(255)"))
+            if "is_hidden" not in columns:
+                conn.execute(text("ALTER TABLE users ADD COLUMN is_hidden BOOLEAN NOT NULL DEFAULT FALSE"))
+    if "streak_records" in table_names:
+        columns = {col["name"] for col in inspector.get_columns("streak_records")}
+        if "is_hidden" not in columns:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE streak_records ADD COLUMN is_hidden BOOLEAN NOT NULL DEFAULT FALSE"))
 
 
 @asynccontextmanager

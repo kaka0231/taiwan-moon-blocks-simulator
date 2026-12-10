@@ -168,13 +168,16 @@ def test_admin_endpoints_and_authorization(client, monkeypatch):
         google_sub="sub-player",
         current_streak=50,
     )
-    db.add_all([admin_user, normal_user])
+    legacy_guest = User(display_name="舊訪客", is_guest=True, current_streak=10)
+    db.add_all([admin_user, normal_user, legacy_guest])
     db.commit()
     db.refresh(admin_user)
     db.refresh(normal_user)
+    db.refresh(legacy_guest)
 
-    bad_record = StreakRecord(user_id=normal_user.id, streak_count=999, ended_by="xiaojiao")
-    db.add(bad_record)
+    bad_record = StreakRecord(user_id=normal_user.id, streak_count=999, ended_by="xiaojiao", wish_text="異常測試")
+    guest_record = StreakRecord(user_id=legacy_guest.id, streak_count=10, ended_by="yinjiao")
+    db.add_all([bad_record, guest_record])
     db.commit()
     db.refresh(bad_record)
     bad_record_id = bad_record.id
@@ -186,16 +189,42 @@ def test_admin_endpoints_and_authorization(client, monkeypatch):
     admin_headers = {"Authorization": f"Bearer {create_access_token(admin_user_id)}"}
 
     # Non-admin must be rejected with 403
-    assert test_client.get("/api/admin/overview", headers=normal_headers).status_code == 403
+    assert test_client.get("/api/admin/streaks", headers=normal_headers).status_code == 403
+    assert test_client.get("/api/admin/users", headers=normal_headers).status_code == 403
     assert test_client.get("/api/auth/me", headers=normal_headers).json()["is_admin"] is False
 
-    # Admin sees is_admin=True and can fetch overview
+    # Admin sees only logged-in users/streaks (guests excluded), plus legacy_guest_count in stats
     assert test_client.get("/api/auth/me", headers=admin_headers).json()["is_admin"] is True
-    ov = test_client.get("/api/admin/overview", headers=admin_headers)
-    assert ov.status_code == 200
-    assert len(ov.json()["streaks"]) == 1
+    streaks_res = test_client.get("/api/admin/streaks?q=異常&min_streak=100", headers=admin_headers)
+    assert streaks_res.status_code == 200
+    assert streaks_res.json()["total"] == 1
+    assert streaks_res.json()["stats"]["legacy_guest_count"] == 1
 
-    # Admin can reset streak, delete bad streak record, and delete malicious user
+    # Initially normal_user is on all_time leaderboard
+    assert len(test_client.get("/api/leaderboard?period=all_time").json()["entries"]) == 1
+
+    # Hide user -> disappears from leaderboard, appears in visibility=hidden filter
+    hide_res = test_client.post(f"/api/admin/users/{normal_user_id}/toggle-hide", headers=admin_headers)
+    assert hide_res.status_code == 200
+    assert hide_res.json()["is_hidden"] is True
+    assert test_client.get("/api/leaderboard?period=all_time").json()["entries"] == []
+    assert test_client.get("/api/admin/users?visibility=hidden", headers=admin_headers).json()["total"] == 1
+
+    # Unhide user -> reappears on leaderboard
+    unhide_res = test_client.post(f"/api/admin/users/{normal_user_id}/toggle-hide", headers=admin_headers)
+    assert unhide_res.json()["is_hidden"] is False
+    assert len(test_client.get("/api/leaderboard?period=all_time").json()["entries"]) == 1
+
+    # Hide specific streak record -> record hidden, only active streak (50) remains
+    assert test_client.post(f"/api/admin/streaks/{bad_record_id}/toggle-hide", headers=admin_headers).json()["is_hidden"] is True
+    assert test_client.get("/api/leaderboard?period=all_time").json()["entries"][0]["best_streak"] == 50
+
+    # Purge legacy guests
+    purge = test_client.delete("/api/admin/guests", headers=admin_headers)
+    assert purge.status_code == 200
+    assert purge.json()["deleted_guests"] == 1
+
+    # Reset streak, delete record, delete user
     assert test_client.post(f"/api/admin/users/{normal_user_id}/reset-streak", headers=admin_headers).status_code == 200
     assert test_client.delete(f"/api/admin/streaks/{bad_record_id}", headers=admin_headers).status_code == 200
     assert test_client.delete(f"/api/admin/users/{admin_user_id}", headers=admin_headers).status_code == 400

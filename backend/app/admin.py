@@ -1,11 +1,20 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func
+import math
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from .auth import get_current_user, is_user_admin
 from .database import get_db
 from .models import StreakRecord, User
-from .schemas import AdminOverviewResponse, AdminStreakItem, AdminUserItem
+from .schemas import (
+    AdminStats,
+    AdminStreakItem,
+    AdminStreaksPageResponse,
+    AdminUserItem,
+    AdminUsersPageResponse,
+)
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -16,55 +25,200 @@ def require_admin(user: User = Depends(get_current_user)) -> User:
     return user
 
 
-@router.get("/overview", response_model=AdminOverviewResponse)
-def get_admin_overview(
+def compute_admin_stats(db: Session) -> AdminStats:
+    total_users = db.query(func.count(User.id)).filter(User.is_guest.is_(False)).scalar() or 0
+    hidden_users = (
+        db.query(func.count(User.id)).filter(User.is_guest.is_(False), User.is_hidden.is_(True)).scalar() or 0
+    )
+    total_streaks = (
+        db.query(func.count(StreakRecord.id))
+        .join(User, StreakRecord.user_id == User.id)
+        .filter(User.is_guest.is_(False))
+        .scalar()
+        or 0
+    )
+    hidden_streaks = (
+        db.query(func.count(StreakRecord.id))
+        .join(User, StreakRecord.user_id == User.id)
+        .filter(User.is_guest.is_(False), StreakRecord.is_hidden.is_(True))
+        .scalar()
+        or 0
+    )
+    legacy_guest_count = db.query(func.count(User.id)).filter(User.is_guest.is_(True)).scalar() or 0
+    return AdminStats(
+        total_users=total_users,
+        total_streaks=total_streaks,
+        hidden_users=hidden_users,
+        hidden_streaks=hidden_streaks,
+        legacy_guest_count=legacy_guest_count,
+    )
+
+
+@router.get("/streaks", response_model=AdminStreaksPageResponse)
+def list_admin_streaks(
+    q: str = Query(default="", max_length=100),
+    visibility: Literal["all", "visible", "hidden"] = Query(default="all"),
+    min_streak: int = Query(default=0, ge=0),
+    sort: Literal["streak_desc", "newest"] = Query(default="streak_desc"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=5, le=100),
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
-) -> AdminOverviewResponse:
-    max_streak_rows = (
-        db.query(StreakRecord.user_id, func.max(StreakRecord.streak_count))
-        .group_by(StreakRecord.user_id)
-        .all()
-    )
-    max_by_user = {uid: (cnt or 0) for uid, cnt in max_streak_rows}
-
-    users = db.query(User).order_by(User.created_at.desc()).limit(200).all()
-    user_items = [
-        AdminUserItem(
-            id=u.id,
-            display_name=u.display_name,
-            email=u.email,
-            is_guest=u.is_guest,
-            current_streak=u.current_streak,
-            best_streak=max(max_by_user.get(u.id, 0), u.current_streak),
-            created_at=u.created_at,
-        )
-        for u in users
-    ]
-    user_items.sort(key=lambda item: (-item.best_streak, -item.current_streak, item.id))
-
-    streak_rows = (
+) -> AdminStreaksPageResponse:
+    query = (
         db.query(StreakRecord, User)
         .join(User, StreakRecord.user_id == User.id)
-        .order_by(StreakRecord.streak_count.desc(), StreakRecord.achieved_at.desc())
-        .limit(200)
-        .all()
+        .filter(User.is_guest.is_(False))
     )
-    streak_items = [
+
+    search = q.strip()
+    if search:
+        pattern = f"%{search}%"
+        query = query.filter(
+            or_(
+                User.display_name.ilike(pattern),
+                User.email.ilike(pattern),
+                StreakRecord.wish_text.ilike(pattern),
+            )
+        )
+
+    if visibility == "visible":
+        query = query.filter(User.is_hidden.is_(False), StreakRecord.is_hidden.is_(False))
+    elif visibility == "hidden":
+        query = query.filter(or_(User.is_hidden.is_(True), StreakRecord.is_hidden.is_(True)))
+
+    if min_streak > 0:
+        query = query.filter(StreakRecord.streak_count >= min_streak)
+
+    total = query.count()
+    total_pages = max(1, math.ceil(total / page_size))
+
+    if sort == "newest":
+        query = query.order_by(StreakRecord.achieved_at.desc(), StreakRecord.id.desc())
+    else:
+        query = query.order_by(StreakRecord.streak_count.desc(), StreakRecord.achieved_at.desc())
+
+    rows = query.offset((page - 1) * page_size).limit(page_size).all()
+    items = [
         AdminStreakItem(
             id=rec.id,
             user_id=u.id,
             display_name=u.display_name,
-            is_guest=u.is_guest,
+            email=u.email,
+            user_hidden=u.is_hidden,
+            is_hidden=rec.is_hidden,
             streak_count=rec.streak_count,
             wish_text=rec.wish_text,
             ended_by=rec.ended_by,
             achieved_at=rec.achieved_at,
         )
-        for rec, u in streak_rows
+        for rec, u in rows
     ]
 
-    return AdminOverviewResponse(users=user_items, streaks=streak_items)
+    return AdminStreaksPageResponse(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+        stats=compute_admin_stats(db),
+    )
+
+
+@router.get("/users", response_model=AdminUsersPageResponse)
+def list_admin_users(
+    q: str = Query(default="", max_length=100),
+    visibility: Literal["all", "visible", "hidden"] = Query(default="all"),
+    sort: Literal["streak_desc", "newest"] = Query(default="streak_desc"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=5, le=100),
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AdminUsersPageResponse:
+    streak_subq = (
+        db.query(
+            StreakRecord.user_id.label("uid"),
+            func.max(StreakRecord.streak_count).label("max_rec"),
+        )
+        .group_by(StreakRecord.user_id)
+        .subquery()
+    )
+
+    best_expr = func.coalesce(streak_subq.c.max_rec, 0)
+    query = (
+        db.query(User, best_expr.label("max_rec"))
+        .outerjoin(streak_subq, User.id == streak_subq.c.uid)
+        .filter(User.is_guest.is_(False))
+    )
+
+    search = q.strip()
+    if search:
+        pattern = f"%{search}%"
+        query = query.filter(or_(User.display_name.ilike(pattern), User.email.ilike(pattern)))
+
+    if visibility == "visible":
+        query = query.filter(User.is_hidden.is_(False))
+    elif visibility == "hidden":
+        query = query.filter(User.is_hidden.is_(True))
+
+    total = query.count()
+    total_pages = max(1, math.ceil(total / page_size))
+
+    if sort == "newest":
+        query = query.order_by(User.created_at.desc(), User.id.desc())
+    else:
+        query = query.order_by(best_expr.desc(), User.current_streak.desc(), User.id.asc())
+
+    rows = query.offset((page - 1) * page_size).limit(page_size).all()
+    items = [
+        AdminUserItem(
+            id=u.id,
+            display_name=u.display_name,
+            email=u.email,
+            is_hidden=u.is_hidden,
+            current_streak=u.current_streak,
+            best_streak=max(int(max_rec or 0), u.current_streak),
+            created_at=u.created_at,
+        )
+        for u, max_rec in rows
+    ]
+
+    return AdminUsersPageResponse(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+        stats=compute_admin_stats(db),
+    )
+
+
+@router.post("/users/{user_id}/toggle-hide")
+def toggle_hide_user(
+    user_id: int,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, bool]:
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="找不到該玩家")
+    target.is_hidden = not target.is_hidden
+    db.commit()
+    return {"is_hidden": target.is_hidden}
+
+
+@router.post("/streaks/{record_id}/toggle-hide")
+def toggle_hide_streak(
+    record_id: int,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, bool]:
+    record = db.get(StreakRecord, record_id)
+    if not record:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="找不到該筆連勝紀錄")
+    record.is_hidden = not record.is_hidden
+    db.commit()
+    return {"is_hidden": record.is_hidden}
 
 
 @router.post("/users/{user_id}/reset-streak")
@@ -109,3 +263,16 @@ def delete_user(
     db.delete(target)
     db.commit()
     return {"status": "ok"}
+
+
+@router.delete("/guests")
+def purge_legacy_guests(
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    guests = db.query(User).filter(User.is_guest.is_(True)).all()
+    count = len(guests)
+    for g in guests:
+        db.delete(g)
+    db.commit()
+    return {"deleted_guests": count}
