@@ -80,7 +80,6 @@ export default function App() {
 
   // Auth state
   const [user, setUser] = useState<UserPublic | null>(null);
-  const [guestName, setGuestName] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
@@ -191,24 +190,6 @@ export default function App() {
     });
   }, []);
 
-  const handleGuestLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    setAuthLoading(true);
-    try {
-      const res = await api.guestLogin(guestName);
-      setStoredToken(res.access_token);
-      setUser(res.user);
-      setLoginModalOpen(false);
-      void fetchHistory();
-      void fetchLeaderboard(period);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : "訪客登入失敗");
-    } finally {
-      setAuthLoading(false);
-    }
-  };
-
   const handleGoogleSuccess = async (credential?: string) => {
     if (!credential) return;
     setAuthError(null);
@@ -267,7 +248,7 @@ export default function App() {
     try {
       // Auto-create a guest session if user hasn't logged in yet so normal features work seamlessly
       if (!user) {
-        const guestRes = await api.guestLogin(guestName);
+        const guestRes = await api.guestLogin("");
         setStoredToken(guestRes.access_token);
         setUser(guestRes.user);
       }
@@ -281,7 +262,7 @@ export default function App() {
     } finally {
       setIsRequesting(false);
     }
-  }, [isBusy, user, guestName, wishText]);
+  }, [isBusy, user, wishText]);
 
   const handleSettled = useCallback(() => {
     const res = pendingResRef.current;
@@ -412,9 +393,17 @@ export default function App() {
             {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
           </button>
 
-          {user ? (
-            <div className="flex items-center gap-2 rounded-lg border border-[#D4A456]/20 bg-[#1D1310] px-2.5 py-1 text-xs text-[#E5DACB]">
-              <UserCheck className="h-3.5 w-3.5 text-[#D99B38]" />
+          {user && !user.is_guest ? (
+            <div className="flex items-center gap-2 rounded-lg border border-[#D4A456]/25 bg-[#1D1310] px-2.5 py-1 text-xs text-[#E5DACB]">
+              {user.avatar_url ? (
+                <img
+                  src={user.avatar_url}
+                  alt={user.display_name}
+                  className="h-5 w-5 rounded-full border border-[#D4A456]/40 object-cover"
+                />
+              ) : (
+                <UserCheck className="h-3.5 w-3.5 text-[#D99B38]" />
+              )}
               {editingName ? (
                 <form onSubmit={(e) => void handleRenameSubmit(e)} className="flex items-center gap-1">
                   <input
@@ -443,15 +432,6 @@ export default function App() {
                   </button>
                 </>
               )}
-              {user.is_guest && (
-                <button
-                  type="button"
-                  onClick={() => setLoginModalOpen(true)}
-                  className="rounded bg-[#A91F1A] px-2 py-0.5 text-[11px] font-bold text-white hover:bg-[#8E1814]"
-                >
-                  Google 登入上榜
-                </button>
-              )}
               <button
                 type="button"
                 onClick={handleLogout}
@@ -462,13 +442,46 @@ export default function App() {
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={() => setLoginModalOpen(true)}
-              className="rounded-lg bg-[#A91F1A] px-3.5 py-1.5 text-xs font-bold text-[#F5EFE6] shadow transition hover:bg-[#8E1814]"
-            >
-              Google 登入
-            </button>
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 rounded-lg border border-[#D4A456]/20 bg-[#1D1310] px-2.5 py-1 text-xs text-[#DFD3C3]">
+                {editingName ? (
+                  <form onSubmit={(e) => void handleRenameSubmit(e)} className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={newNameInput}
+                      onChange={(e) => setNewNameInput(e.target.value)}
+                      placeholder="輸入暱稱"
+                      maxLength={32}
+                      autoFocus
+                      onBlur={() => setEditingName(false)}
+                      className="w-24 rounded border border-[#D99B38] bg-[#110B09] px-1.5 py-0.5 text-xs text-[#F5EFE6] focus:outline-none"
+                    />
+                  </form>
+                ) : (
+                  <>
+                    <span className="max-w-[88px] truncate">{user?.display_name ?? "訪客"}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewNameInput(user?.display_name ?? "");
+                        setEditingName(true);
+                      }}
+                      title="修改訪客暱稱"
+                      className="text-[#B5A798] hover:text-[#E8B85B]"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                  </>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setLoginModalOpen(true)}
+                className="rounded-lg bg-[#A91F1A] px-3.5 py-1.5 text-xs font-bold text-[#F5EFE6] shadow transition hover:bg-[#8E1814]"
+              >
+                登入
+              </button>
+            </div>
           )}
         </nav>
       </header>
@@ -641,45 +654,26 @@ export default function App() {
             >
               <X className="h-5 w-5" />
             </button>
-            <h2 className="font-display text-xl font-bold text-[#F5EFE6]">入廟參拜・選擇登入方式</h2>
+            <h2 className="font-display text-xl font-bold text-[#F5EFE6]">登入</h2>
             <p className="mt-1.5 text-xs leading-relaxed text-[#B5A798]">
-              每次擲筊結果皆由後端伺服器即時運算並記錄，確保日 / 週 / 累積排行榜公平公正。
+              登入後即可將連續聖筊紀錄列入每日、週、累積排行榜，並保留個人戰績。
             </p>
 
-            <div className="mt-5">
+            <div className="mt-5 flex flex-col items-center">
               {GOOGLE_CLIENT_ID ? (
-                <div className="mb-5">
-                  <p className="mb-2 text-xs font-semibold text-[#DFD3C3]">Google 帳號登入（保留永久戰績）</p>
+                <div className={authLoading ? "pointer-events-none opacity-60" : ""}>
                   <GoogleLogin
                     onSuccess={(cred) => void handleGoogleSuccess(cred.credential)}
-                    onError={() => setAuthError("Google 登入視窗取消或發生錯誤")}
+                    onError={() => setAuthError("登入視窗取消或發生錯誤")}
                   />
                 </div>
               ) : (
-                <div className="mb-4 rounded-xl border border-[#D4A456]/25 bg-[#241814] px-3.5 py-2.5 text-xs text-[#DFD3C3]">
-                  尚未設定 <code className="text-[#E8B85B]">VITE_GOOGLE_CLIENT_ID</code>，請先使用下方訪客試玩模式。
+                <div className="w-full rounded-xl border border-[#D4A456]/25 bg-[#241814] px-3.5 py-2.5 text-xs text-[#DFD3C3]">
+                  尚未設定 <code className="text-[#E8B85B]">VITE_GOOGLE_CLIENT_ID</code>，暫無法使用帳號登入。
                 </div>
               )}
 
-              <form onSubmit={(e) => void handleGuestLogin(e)} className="flex flex-col gap-2.5">
-                <label className="text-xs font-semibold text-[#DFD3C3]">訪客快速試玩</label>
-                <input
-                  type="text"
-                  value={guestName}
-                  onChange={(e) => setGuestName(e.target.value)}
-                  placeholder="輸入香客暱稱（留空隨機分配）"
-                  maxLength={32}
-                  className="rounded-xl border border-[#D4A456]/30 bg-[#110B09] px-3.5 py-2.5 text-sm text-[#F5EFE6] placeholder-[#7B6B5D] focus:border-[#D99B38] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={authLoading}
-                  className="mt-1 rounded-xl bg-[#A91F1A] py-2.5 text-sm font-bold text-[#F5EFE6] transition hover:bg-[#8E1814] disabled:opacity-50"
-                >
-                  {authLoading ? "進入中..." : "以訪客身分開擲"}
-                </button>
-              </form>
-
+              {authLoading && <p className="mt-3 text-xs text-[#E8B85B]">驗證登入中，請稍候...</p>}
               {authError && <p className="mt-3 text-xs text-red-400">{authError}</p>}
             </div>
           </div>
@@ -743,7 +737,7 @@ export default function App() {
               <>
                 {(!user || user.is_guest) && (
                   <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-[#D99B38]/35 bg-[#2A1C13] px-3.5 py-2.5 text-xs text-[#E8D5B7]">
-                    <span>訪客模式不會列入排行榜，登入 Google 帳號即可挑戰日 / 週 / 累積榜！</span>
+                    <span>目前為訪客模式，紀錄不會列入排行榜；登入即可參與爭霸！</span>
                     <button
                       type="button"
                       onClick={() => {
@@ -752,7 +746,7 @@ export default function App() {
                       }}
                       className="shrink-0 rounded-lg bg-[#A91F1A] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#8E1814]"
                     >
-                      Google 登入
+                      登入
                     </button>
                   </div>
                 )}
