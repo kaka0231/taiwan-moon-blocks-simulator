@@ -26,16 +26,24 @@ def require_admin(user: User = Depends(get_current_user)) -> User:
 
 
 def compute_admin_stats(db: Session) -> AdminStats:
-    total_users = db.query(func.count(User.id)).filter(User.is_guest.is_(False)).scalar() or 0
-    hidden_users = (
-        db.query(func.count(User.id)).filter(User.is_guest.is_(False), User.is_hidden.is_(True)).scalar() or 0
-    )
-    total_streaks = (
+    registered_users = db.query(func.count(User.id)).filter(User.is_guest.is_(False)).scalar() or 0
+    guest_users = db.query(func.count(User.id)).filter(User.is_guest.is_(True)).scalar() or 0
+    registered_streaks = (
         db.query(func.count(StreakRecord.id))
         .join(User, StreakRecord.user_id == User.id)
         .filter(User.is_guest.is_(False))
         .scalar()
         or 0
+    )
+    guest_streaks = (
+        db.query(func.count(StreakRecord.id))
+        .join(User, StreakRecord.user_id == User.id)
+        .filter(User.is_guest.is_(True))
+        .scalar()
+        or 0
+    )
+    hidden_users = (
+        db.query(func.count(User.id)).filter(User.is_guest.is_(False), User.is_hidden.is_(True)).scalar() or 0
     )
     hidden_streaks = (
         db.query(func.count(StreakRecord.id))
@@ -44,31 +52,33 @@ def compute_admin_stats(db: Session) -> AdminStats:
         .scalar()
         or 0
     )
-    legacy_guest_count = db.query(func.count(User.id)).filter(User.is_guest.is_(True)).scalar() or 0
     return AdminStats(
-        total_users=total_users,
-        total_streaks=total_streaks,
+        registered_users=registered_users,
+        registered_streaks=registered_streaks,
+        guest_users=guest_users,
+        guest_streaks=guest_streaks,
         hidden_users=hidden_users,
         hidden_streaks=hidden_streaks,
-        legacy_guest_count=legacy_guest_count,
     )
 
 
 @router.get("/streaks", response_model=AdminStreaksPageResponse)
 def list_admin_streaks(
+    user_type: Literal["registered", "guest"] = Query(default="registered"),
     q: str = Query(default="", max_length=100),
     visibility: Literal["all", "visible", "hidden"] = Query(default="all"),
     min_streak: int = Query(default=0, ge=0),
     sort: Literal["streak_desc", "newest"] = Query(default="streak_desc"),
     page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=25, ge=5, le=100),
+    page_size: int = Query(default=20, ge=5, le=100),
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> AdminStreaksPageResponse:
+    is_guest_target = user_type == "guest"
     query = (
         db.query(StreakRecord, User)
         .join(User, StreakRecord.user_id == User.id)
-        .filter(User.is_guest.is_(False))
+        .filter(User.is_guest.is_(is_guest_target))
     )
 
     search = q.strip()
@@ -127,14 +137,16 @@ def list_admin_streaks(
 
 @router.get("/users", response_model=AdminUsersPageResponse)
 def list_admin_users(
+    user_type: Literal["registered", "guest"] = Query(default="registered"),
     q: str = Query(default="", max_length=100),
     visibility: Literal["all", "visible", "hidden"] = Query(default="all"),
     sort: Literal["streak_desc", "newest"] = Query(default="streak_desc"),
     page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=25, ge=5, le=100),
+    page_size: int = Query(default=20, ge=5, le=100),
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> AdminUsersPageResponse:
+    is_guest_target = user_type == "guest"
     streak_subq = (
         db.query(
             StreakRecord.user_id.label("uid"),
@@ -148,7 +160,7 @@ def list_admin_users(
     query = (
         db.query(User, best_expr.label("max_rec"))
         .outerjoin(streak_subq, User.id == streak_subq.c.uid)
-        .filter(User.is_guest.is_(False))
+        .filter(User.is_guest.is_(is_guest_target))
     )
 
     search = q.strip()
@@ -266,7 +278,7 @@ def delete_user(
 
 
 @router.delete("/guests")
-def purge_legacy_guests(
+def purge_guests(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict[str, int]:

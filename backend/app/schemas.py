@@ -121,11 +121,12 @@ class AdminStreakItem(BaseModel):
 
 
 class AdminStats(BaseModel):
-    total_users: int
-    total_streaks: int
+    registered_users: int
+    registered_streaks: int
+    guest_users: int
+    guest_streaks: int
     hidden_users: int
     hidden_streaks: int
-    legacy_guest_count: int
 
 
 class AdminStreaksPageResponse(BaseModel):

@@ -8,6 +8,8 @@ import {
   Search,
   Shield,
   Trash2,
+  UserCheck,
+  UserX,
   Users,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -41,6 +43,7 @@ function formatTaipeiTime(iso: string): string {
 }
 
 export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
+  const [userType, setUserType] = useState<"registered" | "guest">("registered");
   const [tab, setTab] = useState<"streaks" | "users">("streaks");
   const [searchInput, setSearchInput] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
@@ -74,8 +77,9 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
     try {
       if (tab === "streaks") {
         const res = await api.getAdminStreaks({
+          user_type: userType,
           q: appliedQuery,
-          visibility,
+          visibility: userType === "registered" ? visibility : "all",
           min_streak: minStreak,
           sort,
           page,
@@ -87,8 +91,9 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
         setStats(res.stats);
       } else {
         const res = await api.getAdminUsers({
+          user_type: userType,
           q: appliedQuery,
-          visibility,
+          visibility: userType === "registered" ? visibility : "all",
           sort,
           page,
           page_size: PAGE_SIZE,
@@ -103,11 +108,17 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
     } finally {
       setLoading(false);
     }
-  }, [tab, appliedQuery, visibility, minStreak, sort, page]);
+  }, [userType, tab, appliedQuery, visibility, minStreak, sort, page]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const handleSwitchUserType = (next: "registered" | "guest") => {
+    setUserType(next);
+    setVisibility("all");
+    setPage(1);
+  };
 
   const handleToggleHideUser = async (userId: number) => {
     setBusyKey(`hide-user-${userId}`);
@@ -136,7 +147,7 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
   };
 
   const handleDeleteStreak = async (recordId: number) => {
-    if (!window.confirm("確定要永久刪除這筆連勝紀錄嗎？（如果只是想移出排行榜，建議使用「隱藏」）")) return;
+    if (!window.confirm("確定要永久刪除這筆連勝紀錄嗎？")) return;
     setBusyKey(`del-streak-${recordId}`);
     try {
       await api.adminDeleteStreak(recordId);
@@ -164,7 +175,7 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
   };
 
   const handleDeleteUser = async (userId: number, name: string) => {
-    if (!window.confirm(`確定要永久刪除玩家「${name}」及其所有紀錄嗎？`)) return;
+    if (!window.confirm(`確定要永久刪除「${name}」及其所有紀錄嗎？`)) return;
     setBusyKey(`del-user-${userId}`);
     try {
       await api.adminDeleteUser(userId);
@@ -178,7 +189,7 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
   };
 
   const handlePurgeGuests = async () => {
-    if (!window.confirm("確定要清除資料庫中殘留的舊版訪客測試資料嗎？")) return;
+    if (!window.confirm("確定要清空所有訪客帳號與訪客紀錄嗎？此動作無法復原。")) return;
     setBusyKey("purge-guests");
     try {
       await api.adminPurgeLegacyGuests();
@@ -191,46 +202,57 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
     }
   };
 
+  const isGuestView = userType === "guest";
+
   return (
     <div className="flex h-full flex-col gap-3">
-      {/* Top Stats Summary */}
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        <div className="rounded-xl border border-[#D4A456]/20 bg-[#1D1310] px-3.5 py-2.5">
-          <p className="text-[11px] text-[#9C8D7E]">正式登入玩家</p>
-          <p className="text-xl font-bold text-[#F5EFE6] tabular-nums">{stats?.total_users ?? "-"}</p>
-        </div>
-        <div className="rounded-xl border border-[#D4A456]/20 bg-[#1D1310] px-3.5 py-2.5">
-          <p className="text-[11px] text-[#9C8D7E]">正式連勝紀錄</p>
-          <p className="text-xl font-bold text-[#E8B85B] tabular-nums">{stats?.total_streaks ?? "-"}</p>
-        </div>
-        <div className="rounded-xl border border-[#D4A456]/20 bg-[#1D1310] px-3.5 py-2.5">
-          <p className="text-[11px] text-[#9C8D7E]">已隱藏玩家</p>
-          <p className="text-xl font-bold text-amber-400 tabular-nums">{stats?.hidden_users ?? "-"}</p>
-        </div>
-        <div className="rounded-xl border border-[#D4A456]/20 bg-[#1D1310] px-3.5 py-2.5">
-          <p className="text-[11px] text-[#9C8D7E]">已隱藏單筆紀錄</p>
-          <p className="text-xl font-bold text-amber-400 tabular-nums">{stats?.hidden_streaks ?? "-"}</p>
-        </div>
+      {/* Primary Area Switcher: Logged-in Users vs Guests */}
+      <div className="grid grid-cols-2 gap-2.5">
+        <button
+          type="button"
+          onClick={() => handleSwitchUserType("registered")}
+          className={`flex items-center justify-between rounded-xl border px-4 py-3 text-left transition ${
+            !isGuestView
+              ? "border-[#D99B38] bg-[#2D1D12] shadow-md"
+              : "border-[#D4A456]/20 bg-[#1A110E] hover:border-[#D4A456]/45"
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            <UserCheck className={`h-5 w-5 ${!isGuestView ? "text-[#E8B85B]" : "text-[#8C7D70]"}`} />
+            <div>
+              <div className="text-sm font-bold text-[#F5EFE6]">已登入用戶紀錄</div>
+              <div className="text-[11px] text-[#9C8D7E]">
+                會上排行榜 · {stats?.registered_users ?? 0} 位玩家 / {stats?.registered_streaks ?? 0} 筆連勝
+                {stats && (stats.hidden_users > 0 || stats.hidden_streaks > 0)
+                  ? ` · 已隱藏 ${stats.hidden_users} 人 / ${stats.hidden_streaks} 筆`
+                  : ""}
+              </div>
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleSwitchUserType("guest")}
+          className={`flex items-center justify-between rounded-xl border px-4 py-3 text-left transition ${
+            isGuestView
+              ? "border-[#D99B38] bg-[#2D1D12] shadow-md"
+              : "border-[#D4A456]/20 bg-[#1A110E] hover:border-[#D4A456]/45"
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            <UserX className={`h-5 w-5 ${isGuestView ? "text-[#E8B85B]" : "text-[#8C7D70]"}`} />
+            <div>
+              <div className="text-sm font-bold text-[#F5EFE6]">訪客遊玩紀錄</div>
+              <div className="text-[11px] text-[#9C8D7E]">
+                存於資料庫但不上榜 · {stats?.guest_users ?? 0} 位訪客 / {stats?.guest_streaks ?? 0} 筆連勝
+              </div>
+            </div>
+          </div>
+        </button>
       </div>
 
-      {/* Legacy Guest Cleanup Notice (only if old guest rows exist in DB) */}
-      {stats && stats.legacy_guest_count > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-950/35 px-3.5 py-2 text-xs text-amber-200">
-          <span>
-            偵測到資料庫有 {stats.legacy_guest_count} 筆舊版測試殘留的訪客資料（新版訪客已改為純本機運行、不會寫入資料庫）。
-          </span>
-          <button
-            type="button"
-            onClick={() => void handlePurgeGuests()}
-            disabled={busyKey === "purge-guests"}
-            className="rounded-lg bg-amber-600 px-3 py-1 text-xs font-bold text-white hover:bg-amber-500 disabled:opacity-50"
-          >
-            {busyKey === "purge-guests" ? "清理中..." : "一鍵清除舊訪客資料"}
-          </button>
-        </div>
-      )}
-
-      {/* Tabs + Filter Toolbar */}
+      {/* Sub-Tabs + Utility Actions */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-1 rounded-xl border border-[#D4A456]/20 bg-[#120B09] p-1">
           <button
@@ -244,7 +266,7 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
             }`}
           >
             <Shield className="h-3.5 w-3.5" />
-            連勝紀錄管理
+            {isGuestView ? "訪客連勝紀錄" : "登入連勝紀錄"}
           </button>
           <button
             type="button"
@@ -257,46 +279,69 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
             }`}
           >
             <Users className="h-3.5 w-3.5" />
-            玩家管理
+            {isGuestView ? "訪客清單" : "登入玩家清單"}
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void loadData()}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4A456]/25 bg-[#241814] px-3 py-1.5 text-xs text-[#DFD3C3] hover:border-[#D4A456]/55 disabled:opacity-50"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          重新整理
-        </button>
+        <div className="flex items-center gap-2">
+          {isGuestView && stats && stats.guest_users > 0 && (
+            <button
+              type="button"
+              onClick={() => void handlePurgeGuests()}
+              disabled={busyKey === "purge-guests"}
+              className="inline-flex items-center gap-1 rounded-lg border border-red-400/35 bg-red-950/60 px-3 py-1.5 text-xs font-semibold text-red-200 hover:bg-red-900/70 disabled:opacity-50"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {busyKey === "purge-guests" ? "清空中..." : "清空全部訪客紀錄"}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void loadData()}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4A456]/25 bg-[#241814] px-3 py-1.5 text-xs text-[#DFD3C3] hover:border-[#D4A456]/55 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            重新整理
+          </button>
+        </div>
       </div>
 
       {/* Search & Filters */}
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
-        <div className="relative sm:col-span-5">
+        <div className={`relative ${isGuestView ? "sm:col-span-6" : "sm:col-span-5"}`}>
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8C7D70]" />
           <input
             type="text"
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
-            placeholder={tab === "streaks" ? "搜尋玩家暱稱、Email 或問事內容..." : "搜尋玩家暱稱或 Email..."}
+            placeholder={
+              isGuestView
+                ? tab === "streaks"
+                  ? "搜尋訪客暱稱或問事內容..."
+                  : "搜尋訪客暱稱..."
+                : tab === "streaks"
+                  ? "搜尋玩家暱稱、Email 或問事內容..."
+                  : "搜尋玩家暱稱或 Email..."
+            }
             className="w-full rounded-xl border border-[#D4A456]/25 bg-[#120B09] py-2 pl-9 pr-3 text-xs text-[#F5EFE6] placeholder-[#7B6B5D] focus:border-[#D99B38] focus:outline-none"
           />
         </div>
 
-        <select
-          value={visibility}
-          onChange={(e) => {
-            setVisibility(e.target.value as "all" | "visible" | "hidden");
-            setPage(1);
-          }}
-          className="rounded-xl border border-[#D4A456]/25 bg-[#120B09] px-3 py-2 text-xs text-[#F5EFE6] focus:border-[#D99B38] focus:outline-none sm:col-span-2"
-        >
-          <option value="all">狀態：全部</option>
-          <option value="visible">僅顯示中</option>
-          <option value="hidden">僅已隱藏</option>
-        </select>
+        {!isGuestView && (
+          <select
+            value={visibility}
+            onChange={(e) => {
+              setVisibility(e.target.value as "all" | "visible" | "hidden");
+              setPage(1);
+            }}
+            className="rounded-xl border border-[#D4A456]/25 bg-[#120B09] px-3 py-2 text-xs text-[#F5EFE6] focus:border-[#D99B38] focus:outline-none sm:col-span-2"
+          >
+            <option value="all">狀態：全部</option>
+            <option value="visible">僅顯示中</option>
+            <option value="hidden">僅已隱藏</option>
+          </select>
+        )}
 
         {tab === "streaks" && (
           <select
@@ -322,7 +367,13 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
             setPage(1);
           }}
           className={`rounded-xl border border-[#D4A456]/25 bg-[#120B09] px-3 py-2 text-xs text-[#F5EFE6] focus:border-[#D99B38] focus:outline-none ${
-            tab === "streaks" ? "sm:col-span-3" : "sm:col-span-5"
+            tab === "streaks"
+              ? isGuestView
+                ? "sm:col-span-4"
+                : "sm:col-span-3"
+              : isGuestView
+                ? "sm:col-span-6"
+                : "sm:col-span-5"
           }`}
         >
           <option value="streak_desc">排序：連勝最高優先</option>
@@ -338,59 +389,65 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
           <div className="py-16 text-center text-sm text-[#9C8D7E]">載入資料中...</div>
         ) : tab === "streaks" ? (
           streaks.length === 0 ? (
-            <div className="py-16 text-center text-sm text-[#9C8D70]">沒有符合條件的連勝紀錄。</div>
+            <div className="py-16 text-center text-sm text-[#9C8D70]">
+              {isGuestView ? "目前沒有符合條件的訪客連勝紀錄。" : "沒有符合條件的登入連勝紀錄。"}
+            </div>
           ) : (
             <table className="w-full text-left text-xs">
-              <thead className="sticky top-0 bg-[#1B120F] text-[#B5A798] border-b border-[#D4A456]/20">
+              <thead className="sticky top-0 border-b border-[#D4A456]/20 bg-[#1B120F] text-[#B5A798]">
                 <tr>
-                  <th className="px-3.5 py-2.5">玩家</th>
+                  <th className="px-3.5 py-2.5">{isGuestView ? "訪客" : "玩家"}</th>
                   <th className="px-3 py-2.5">連勝數</th>
                   <th className="px-3 py-2.5">問事內容</th>
                   <th className="px-3 py-2.5">時間 (UTC+8)</th>
-                  <th className="px-3 py-2.5">狀態</th>
+                  {!isGuestView && <th className="px-3 py-2.5">榜單狀態</th>}
                   <th className="px-3.5 py-2.5 text-right">管理操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#D4A456]/10">
                 {streaks.map((s) => {
-                  const effectivelyHidden = s.is_hidden || s.user_hidden;
+                  const effectivelyHidden = !isGuestView && (s.is_hidden || s.user_hidden);
                   return (
                     <tr key={s.id} className={effectivelyHidden ? "bg-[#221614]/60 opacity-75" : "hover:bg-[#1D1310]"}>
                       <td className="px-3.5 py-2.5">
                         <div className="font-semibold text-[#F5EFE6]">{s.display_name}</div>
-                        <div className="text-[11px] text-[#8C7D70]">{s.email || `ID ${s.user_id}`}</div>
+                        <div className="text-[11px] text-[#8C7D70]">{s.email || `訪客 ID ${s.user_id}`}</div>
                       </td>
                       <td className="px-3 py-2.5 font-extrabold text-[#E8B85B] tabular-nums">{s.streak_count} 連</td>
                       <td className="max-w-[200px] truncate px-3 py-2.5 text-[#DFD3C3]">{s.wish_text || "—"}</td>
                       <td className="whitespace-nowrap px-3 py-2.5 text-[#9C8D7E] tabular-nums">
                         {formatTaipeiTime(s.achieved_at)}
                       </td>
-                      <td className="px-3 py-2.5">
-                        {s.user_hidden ? (
-                          <span className="rounded-full bg-amber-900/70 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
-                            用戶已隱藏
-                          </span>
-                        ) : s.is_hidden ? (
-                          <span className="rounded-full bg-stone-700 px-2 py-0.5 text-[10px] font-semibold text-stone-200">
-                            此筆已隱藏
-                          </span>
-                        ) : (
-                          <span className="rounded-full bg-emerald-950 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                            榜單顯示中
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
+                      {!isGuestView && (
+                        <td className="px-3 py-2.5">
+                          {s.user_hidden ? (
+                            <span className="rounded-full bg-amber-900/70 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                              用戶已隱藏
+                            </span>
+                          ) : s.is_hidden ? (
+                            <span className="rounded-full bg-stone-700 px-2 py-0.5 text-[10px] font-semibold text-stone-200">
+                              此筆已隱藏
+                            </span>
+                          ) : (
+                            <span className="rounded-full bg-emerald-950 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                              榜單顯示中
+                            </span>
+                          )}
+                        </td>
+                      )}
+                      <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
                         <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => void handleToggleHideStreak(s.id)}
-                            disabled={busyKey === `hide-streak-${s.id}`}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#D4A456]/30 bg-[#241814] px-2.5 py-1 text-[11px] text-[#E8D5B7] hover:border-[#D99B38] disabled:opacity-50"
-                          >
-                            {s.is_hidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
-                            {s.is_hidden ? "取消隱藏" : "隱藏此筆"}
-                          </button>
+                          {!isGuestView && (
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleHideStreak(s.id)}
+                              disabled={busyKey === `hide-streak-${s.id}`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#D4A456]/30 bg-[#241814] px-2.5 py-1 text-[11px] text-[#E8D5B7] hover:border-[#D99B38] disabled:opacity-50"
+                            >
+                              {s.is_hidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                              {s.is_hidden ? "取消隱藏" : "隱藏此筆"}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => void handleDeleteStreak(s.id)}
@@ -408,49 +465,55 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
             </table>
           )
         ) : users.length === 0 ? (
-          <div className="py-16 text-center text-sm text-[#9C8D7E]">沒有符合條件的玩家。</div>
+          <div className="py-16 text-center text-sm text-[#9C8D7E]">
+            {isGuestView ? "目前沒有符合條件的訪客。" : "沒有符合條件的登入玩家。"}
+          </div>
         ) : (
           <table className="w-full text-left text-xs">
-            <thead className="sticky top-0 bg-[#1B120F] text-[#B5A798] border-b border-[#D4A456]/20">
+            <thead className="sticky top-0 border-b border-[#D4A456]/20 bg-[#1B120F] text-[#B5A798]">
               <tr>
-                <th className="px-3.5 py-2.5">玩家</th>
+                <th className="px-3.5 py-2.5">{isGuestView ? "訪客" : "玩家"}</th>
                 <th className="px-3 py-2.5">目前連勝</th>
                 <th className="px-3 py-2.5">歷史最佳</th>
-                <th className="px-3 py-2.5">榜單狀態</th>
+                {!isGuestView && <th className="px-3 py-2.5">榜單狀態</th>}
                 <th className="px-3.5 py-2.5 text-right">管理操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#D4A456]/10">
               {users.map((u) => (
-                <tr key={u.id} className={u.is_hidden ? "bg-[#221614]/60 opacity-75" : "hover:bg-[#1D1310]"}>
+                <tr key={u.id} className={!isGuestView && u.is_hidden ? "bg-[#221614]/60 opacity-75" : "hover:bg-[#1D1310]"}>
                   <td className="px-3.5 py-2.5">
                     <div className="font-semibold text-[#F5EFE6]">{u.display_name}</div>
-                    <div className="text-[11px] text-[#8C7D70]">{u.email || `ID ${u.id}`}</div>
+                    <div className="text-[11px] text-[#8C7D70]">{u.email || `訪客 ID ${u.id}`}</div>
                   </td>
                   <td className="px-3 py-2.5 font-semibold text-[#DFD3C3] tabular-nums">{u.current_streak}</td>
                   <td className="px-3 py-2.5 font-extrabold text-[#E8B85B] tabular-nums">{u.best_streak} 連</td>
-                  <td className="px-3 py-2.5">
-                    {u.is_hidden ? (
-                      <span className="rounded-full bg-amber-900/70 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
-                        已隱藏（不上榜）
-                      </span>
-                    ) : (
-                      <span className="rounded-full bg-emerald-950 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                        正常顯示
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
+                  {!isGuestView && (
+                    <td className="px-3 py-2.5">
+                      {u.is_hidden ? (
+                        <span className="rounded-full bg-amber-900/70 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                          已隱藏（不上榜）
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-emerald-950 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                          正常顯示
+                        </span>
+                      )}
+                    </td>
+                  )}
+                  <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
                     <div className="inline-flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleHideUser(u.id)}
-                        disabled={busyKey === `hide-user-${u.id}`}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[#D4A456]/30 bg-[#241814] px-2.5 py-1 text-[11px] text-[#E8D5B7] hover:border-[#D99B38] disabled:opacity-50"
-                      >
-                        {u.is_hidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
-                        {u.is_hidden ? "取消隱藏" : "隱藏該用戶"}
-                      </button>
+                      {!isGuestView && (
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleHideUser(u.id)}
+                          disabled={busyKey === `hide-user-${u.id}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#D4A456]/30 bg-[#241814] px-2.5 py-1 text-[11px] text-[#E8D5B7] hover:border-[#D99B38] disabled:opacity-50"
+                        >
+                          {u.is_hidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                          {u.is_hidden ? "取消隱藏" : "隱藏該用戶"}
+                        </button>
+                      )}
                       {u.current_streak > 0 && (
                         <button
                           type="button"

@@ -93,11 +93,12 @@ export interface AdminStreakItem {
 }
 
 export interface AdminStats {
-  total_users: number;
-  total_streaks: number;
+  registered_users: number;
+  registered_streaks: number;
+  guest_users: number;
+  guest_streaks: number;
   hidden_users: number;
   hidden_streaks: number;
-  legacy_guest_count: number;
 }
 
 export interface AdminStreaksPageResponse {
@@ -214,6 +215,7 @@ export const api = {
     request<LeaderboardResponse>(`/api/leaderboard?period=${period}&limit=20`),
 
   getAdminStreaks: (params: {
+    user_type?: "registered" | "guest";
     q?: string;
     visibility?: "all" | "visible" | "hidden";
     min_streak?: number;
@@ -222,6 +224,7 @@ export const api = {
     page_size?: number;
   }) => {
     const qs = new URLSearchParams();
+    if (params.user_type) qs.set("user_type", params.user_type);
     if (params.q) qs.set("q", params.q);
     if (params.visibility) qs.set("visibility", params.visibility);
     if (params.min_streak) qs.set("min_streak", String(params.min_streak));
@@ -232,6 +235,7 @@ export const api = {
   },
 
   getAdminUsers: (params: {
+    user_type?: "registered" | "guest";
     q?: string;
     visibility?: "all" | "visible" | "hidden";
     sort?: "streak_desc" | "newest";
@@ -239,6 +243,7 @@ export const api = {
     page_size?: number;
   }) => {
     const qs = new URLSearchParams();
+    if (params.user_type) qs.set("user_type", params.user_type);
     if (params.q) qs.set("q", params.q);
     if (params.visibility) qs.set("visibility", params.visibility);
     if (params.sort) qs.set("sort", params.sort);

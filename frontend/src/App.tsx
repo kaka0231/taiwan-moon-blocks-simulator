@@ -51,62 +51,6 @@ const OUTCOME_LABEL: Record<ApiThrowOutcome, string> = {
   yinjiao: "陰筊",
 };
 
-const OUTCOME_MEANING: Record<ApiThrowOutcome, string> = {
-  shengjiao: "神明應允！一平一凸，吉兆連連，連續聖筊 +1！",
-  xiaojiao: "神明微笑不語（兩平朝上），請釐清心意後再誠心擲筊。本輪連勝結算。",
-  yinjiao: "神明暫不應允（兩凸朝上），事有保留或時機未到。本輪連勝結算。",
-};
-
-const GUEST_STORAGE_KEY = "jiaobei_local_guest_v1";
-
-interface LocalGuestState {
-  display_name: string;
-  current_streak: number;
-  best_streak: number;
-  recent_throws: GameHistoryResponse["recent_throws"];
-  top_streaks: GameHistoryResponse["top_streaks"];
-}
-
-function loadLocalGuest(): LocalGuestState {
-  try {
-    const raw = localStorage.getItem(GUEST_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<LocalGuestState>;
-      return {
-        display_name: parsed.display_name || "訪客",
-        current_streak: typeof parsed.current_streak === "number" ? parsed.current_streak : 0,
-        best_streak: typeof parsed.best_streak === "number" ? parsed.best_streak : 0,
-        recent_throws: Array.isArray(parsed.recent_throws) ? parsed.recent_throws.slice(0, 20) : [],
-        top_streaks: Array.isArray(parsed.top_streaks) ? parsed.top_streaks.slice(0, 10) : [],
-      };
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return {
-    display_name: "訪客",
-    current_streak: 0,
-    best_streak: 0,
-    recent_throws: [],
-    top_streaks: [],
-  };
-}
-
-function saveLocalGuest(state: LocalGuestState): void {
-  try {
-    localStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // ignore storage errors
-  }
-}
-
-function rollLocalOutcome(): ApiThrowOutcome {
-  const r = Math.floor(Math.random() * 4);
-  if (r < 2) return "shengjiao";
-  if (r === 2) return "xiaojiao";
-  return "yinjiao";
-}
-
 function mapServerToSceneOutcome(res: ThrowResponse): SceneThrowOutcome {
   const randomSwap = Math.random() < 0.5;
   let type: DivinationResultType = "sheng";
@@ -134,9 +78,8 @@ function mapServerToSceneOutcome(res: ThrowResponse): SceneThrowOutcome {
 export default function App() {
   const viewportRef = useRef<JiaobeiViewportHandle | null>(null);
 
-  // Auth state (logged-in Google user; null = local-only guest)
+  // Auth state (Google user or DB-backed guest)
   const [user, setUser] = useState<UserPublic | null>(null);
-  const [localGuest, setLocalGuest] = useState<LocalGuestState>(() => loadLocalGuest());
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
@@ -227,11 +170,6 @@ export default function App() {
     api
       .getMe()
       .then((me) => {
-        if (me.is_guest) {
-          // Clear legacy guest token so guests run 100% locally without writing to DB
-          setStoredToken(null);
-          return;
-        }
         setUser(me);
         void fetchHistory();
       })
@@ -287,11 +225,9 @@ export default function App() {
     }
     try {
       if (!user) {
-        setLocalGuest((prev) => {
-          const next = { ...prev, display_name: trimmed.slice(0, 32) };
-          saveLocalGuest(next);
-          return next;
-        });
+        const res = await api.guestLogin(trimmed);
+        setStoredToken(res.access_token);
+        setUser(res.user);
       } else {
         const updated = await api.updateMyName(trimmed);
         setUser(updated);
@@ -307,38 +243,15 @@ export default function App() {
 
     setThrowError(null);
     setSettledRes(null);
-
-    // Guest mode: 100% local in browser (instant, never written to DB or leaderboard)
-    if (!user) {
-      const outcome = rollLocalOutcome();
-      const nowIso = new Date().toISOString();
-      const wish = wishText.trim() || null;
-      const prevStreak = localGuest.current_streak;
-      const nextStreak = outcome === "shengjiao" ? prevStreak + 1 : 0;
-      const endedStreak = outcome !== "shengjiao" && prevStreak > 0 ? prevStreak : null;
-      const isNewBest = outcome === "shengjiao" && nextStreak > localGuest.best_streak;
-      const nextBest = Math.max(localGuest.best_streak, nextStreak);
-
-      const localRes: ThrowResponse = {
-        result: outcome,
-        result_label: OUTCOME_LABEL[outcome],
-        meaning: OUTCOME_MEANING[outcome],
-        current_streak: nextStreak,
-        ended_streak: endedStreak,
-        is_new_personal_best: isNewBest,
-        best_streak: nextBest,
-        wish_text: wish,
-        created_at: nowIso,
-      };
-
-      setPendingServerRes(localRes);
-      pendingResRef.current = localRes;
-      viewportRef.current?.throwBlocks(mapServerToSceneOutcome(localRes));
-      return;
-    }
-
     setIsRequesting(true);
+
     try {
+      // Auto-create a DB-backed guest account if not yet created (excluded from leaderboards)
+      if (!user) {
+        const guestRes = await api.guestLogin("");
+        setStoredToken(guestRes.access_token);
+        setUser(guestRes.user);
+      }
       const serverRes = await api.throwJiaobei(wishText);
       setPendingServerRes(serverRes);
       pendingResRef.current = serverRes;
@@ -349,68 +262,28 @@ export default function App() {
     } finally {
       setIsRequesting(false);
     }
-  }, [isBusy, user, wishText, localGuest]);
+  }, [isBusy, user, wishText]);
 
   const handleSettled = useCallback(() => {
     const res = pendingResRef.current;
     if (!res) return;
 
     setSettledRes(res);
-    if (user) {
-      setUser((prev) =>
-        prev
-          ? {
-              ...prev,
-              current_streak: res.current_streak,
-              best_streak: res.best_streak,
-            }
-          : prev
-      );
-      void fetchLeaderboard(period);
-      void fetchHistory();
-    } else {
-      setLocalGuest((prev) => {
-        const nextThrows = [
-          {
-            id: Date.now(),
-            result: res.result,
-            streak_after: res.current_streak,
-            wish_text: res.wish_text,
-            created_at: res.created_at,
-          },
-          ...prev.recent_throws,
-        ].slice(0, 20);
-        const nextTop =
-          res.ended_streak !== null
-            ? [
-                {
-                  id: Date.now(),
-                  streak_count: res.ended_streak,
-                  wish_text: res.wish_text,
-                  ended_by: res.result,
-                  achieved_at: res.created_at,
-                },
-                ...prev.top_streaks,
-              ]
-                .sort((a, b) => b.streak_count - a.streak_count)
-                .slice(0, 10)
-            : prev.top_streaks;
-        const nextState: LocalGuestState = {
-          ...prev,
-          current_streak: res.current_streak,
-          best_streak: res.best_streak,
-          recent_throws: nextThrows,
-          top_streaks: nextTop,
-        };
-        saveLocalGuest(nextState);
-        return nextState;
-      });
-    }
-
+    setUser((prev) =>
+      prev
+        ? {
+            ...prev,
+            current_streak: res.current_streak,
+            best_streak: res.best_streak,
+          }
+        : prev
+    );
     if (res.is_new_personal_best && res.current_streak >= 3) {
       templeAudio.playTempleChime();
     }
-  }, [user, fetchHistory, fetchLeaderboard, period]);
+    void fetchLeaderboard(period);
+    void fetchHistory();
+  }, [fetchHistory, fetchLeaderboard, period]);
 
   const handlePrepare = useCallback(() => {
     if (isBusy) return;
@@ -467,14 +340,14 @@ export default function App() {
           </h1>
           <div className="hidden sm:flex items-center gap-2 rounded-full border border-[#D4A456]/25 bg-[#221714] px-3 py-1 text-xs tabular-nums">
             <Flame
-              className={`h-3.5 w-3.5 ${(user?.current_streak ?? localGuest.current_streak) > 0 ? "text-[#E8B85B] animate-pulse" : "text-[#6E5C50]"}`}
+              className={`h-3.5 w-3.5 ${(user?.current_streak ?? 0) > 0 ? "text-[#E8B85B] animate-pulse" : "text-[#6E5C50]"}`}
             />
             <span className="text-[#DFD3C3]">
-              連勝 <strong className="text-[#E8B85B]">{user?.current_streak ?? localGuest.current_streak}</strong>
+              連勝 <strong className="text-[#E8B85B]">{user?.current_streak ?? 0}</strong>
             </span>
             <span className="text-[#6E5C50]">|</span>
             <span className="text-[#B5A798]">
-              最佳 <strong className="text-[#F5EFE6]">{user?.best_streak ?? localGuest.best_streak}</strong>
+              最佳 <strong className="text-[#F5EFE6]">{user?.best_streak ?? 0}</strong>
             </span>
           </div>
         </div>
@@ -584,11 +457,11 @@ export default function App() {
                   </form>
                 ) : (
                   <>
-                    <span className="max-w-[88px] truncate">{localGuest.display_name}</span>
+                    <span className="max-w-[88px] truncate">{user?.display_name ?? "訪客"}</span>
                     <button
                       type="button"
                       onClick={() => {
-                        setNewNameInput(localGuest.display_name);
+                        setNewNameInput(user?.display_name ?? "");
                         setEditingName(true);
                       }}
                       title="修改訪客暱稱"
@@ -666,18 +539,11 @@ export default function App() {
         <div className="pointer-events-auto w-full max-w-2xl rounded-2xl border border-[#D4A456]/30 bg-[#18100D]/92 p-3.5 shadow-2xl backdrop-blur-md">
           <div className="mb-2 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs text-[#B5A798]">
-              {user ? (
-                <span>
-                  目前連勝 <strong className="text-[#E8B85B] tabular-nums">{user.current_streak}</strong> · 個人最佳{" "}
-                  <strong className="text-[#F5EFE6] tabular-nums">{user.best_streak}</strong>
-                </span>
-              ) : (
-                <span>
-                  目前連勝 <strong className="text-[#E8B85B] tabular-nums">{localGuest.current_streak}</strong> · 個人最佳{" "}
-                  <strong className="text-[#F5EFE6] tabular-nums">{localGuest.best_streak}</strong>
-                  <span className="ml-2 text-[#D99B38]">（訪客模式・不列入排行榜）</span>
-                </span>
-              )}
+              <span>
+                目前連勝 <strong className="text-[#E8B85B] tabular-nums">{user?.current_streak ?? 0}</strong> · 個人最佳{" "}
+                <strong className="text-[#F5EFE6] tabular-nums">{user?.best_streak ?? 0}</strong>
+                {(!user || user.is_guest) && <span className="ml-2 text-[#D99B38]">（訪客模式・不列入排行榜）</span>}
+              </span>
             </div>
             <button
               type="button"
@@ -901,16 +767,16 @@ export default function App() {
               </div>
             ) : (
               <div className="max-h-[55vh] overflow-y-auto space-y-4 pr-1 temple-scroll">
-                {!user && (
+                {(!user || user.is_guest) && (
                   <p className="rounded-lg border border-[#D4A456]/20 bg-[#221714] px-3 py-2 text-[11px] text-[#C7B9A8]">
-                    訪客戰績僅儲存在您目前的瀏覽器本機，不會上傳至伺服器或排行榜。
+                    訪客擲筊紀錄會儲存在系統中供您查看，但不會列入排行榜；登入即可參與排行爭霸。
                   </p>
                 )}
                 <div>
                   <h3 className="mb-2 text-xs font-semibold text-[#D99B38]">近期擲筊紀錄</h3>
-                  {(user ? history?.recent_throws : localGuest.recent_throws)?.length ? (
+                  {history?.recent_throws.length ? (
                     <div className="flex flex-wrap gap-2">
-                      {(user ? history!.recent_throws : localGuest.recent_throws).map((t) => (
+                      {history.recent_throws.map((t) => (
                         <span
                           key={t.id}
                           className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${
@@ -931,9 +797,9 @@ export default function App() {
 
                 <div>
                   <h3 className="mb-2 text-xs font-semibold text-[#D99B38]">個人連勝結算榜</h3>
-                  {(user ? history?.top_streaks : localGuest.top_streaks)?.length ? (
+                  {history?.top_streaks.length ? (
                     <div className="space-y-1.5">
-                      {(user ? history!.top_streaks : localGuest.top_streaks).map((s) => (
+                      {history.top_streaks.map((s) => (
                         <div
                           key={s.id}
                           className="flex items-center justify-between rounded-lg border border-[#D4A456]/15 bg-[#1D1310] px-3 py-2 text-xs"

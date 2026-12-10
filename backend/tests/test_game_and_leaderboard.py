@@ -193,12 +193,22 @@ def test_admin_endpoints_and_authorization(client, monkeypatch):
     assert test_client.get("/api/admin/users", headers=normal_headers).status_code == 403
     assert test_client.get("/api/auth/me", headers=normal_headers).json()["is_admin"] is False
 
-    # Admin sees only logged-in users/streaks (guests excluded), plus legacy_guest_count in stats
+    # Admin sees registered vs guest records completely separated
     assert test_client.get("/api/auth/me", headers=admin_headers).json()["is_admin"] is True
-    streaks_res = test_client.get("/api/admin/streaks?q=異常&min_streak=100", headers=admin_headers)
-    assert streaks_res.status_code == 200
-    assert streaks_res.json()["total"] == 1
-    assert streaks_res.json()["stats"]["legacy_guest_count"] == 1
+    reg_streaks = test_client.get("/api/admin/streaks?user_type=registered&q=異常&min_streak=100", headers=admin_headers)
+    assert reg_streaks.status_code == 200
+    assert reg_streaks.json()["total"] == 1
+    assert reg_streaks.json()["stats"]["guest_users"] == 1
+    assert reg_streaks.json()["stats"]["guest_streaks"] == 1
+
+    guest_streaks = test_client.get("/api/admin/streaks?user_type=guest", headers=admin_headers)
+    assert guest_streaks.status_code == 200
+    assert guest_streaks.json()["total"] == 1
+    assert guest_streaks.json()["items"][0]["display_name"] == "舊訪客"
+
+    guest_users = test_client.get("/api/admin/users?user_type=guest", headers=admin_headers)
+    assert guest_users.status_code == 200
+    assert guest_users.json()["total"] == 1
 
     # Initially normal_user is on all_time leaderboard
     assert len(test_client.get("/api/leaderboard?period=all_time").json()["entries"]) == 1
