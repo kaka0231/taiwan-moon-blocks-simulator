@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Query
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .auth import get_optional_user
@@ -47,26 +48,35 @@ def get_leaderboard(
 
     best_by_user: dict[int, tuple[User, int, bool, datetime]] = {}
 
-    # 1. Completed streak records in period (exclude guests, hidden users, and hidden records)
-    record_query = (
-        db.query(StreakRecord, User)
-        .join(User, StreakRecord.user_id == User.id)
-        .filter(
-            User.is_guest.is_(False),
-            User.is_hidden.is_(False),
-            StreakRecord.is_hidden.is_(False),
-        )
-    )
+    # 1. SQL-aggregated max completed streak per user (avoids loading all raw records into RAM)
+    agg_base = db.query(
+        StreakRecord.user_id.label("uid"),
+        func.max(StreakRecord.streak_count).label("max_streak"),
+    ).filter(StreakRecord.is_hidden.is_(False))
     if period_start is not None:
-        record_query = record_query.filter(StreakRecord.achieved_at >= period_start)
+        agg_base = agg_base.filter(StreakRecord.achieved_at >= period_start)
+    agg_subq = agg_base.group_by(StreakRecord.user_id).subquery()
 
-    for record, user in record_query.all():
-        achieved_at = normalize_utc(record.achieved_at)
-        existing = best_by_user.get(user.id)
-        if existing is None or record.streak_count > existing[1] or (
-            record.streak_count == existing[1] and achieved_at < existing[3]
-        ):
-            best_by_user[user.id] = (user, record.streak_count, False, achieved_at)
+    earliest_q = db.query(
+        StreakRecord.user_id.label("uid"),
+        agg_subq.c.max_streak.label("max_streak"),
+        func.min(StreakRecord.achieved_at).label("achieved_at"),
+    ).join(
+        agg_subq,
+        (StreakRecord.user_id == agg_subq.c.uid) & (StreakRecord.streak_count == agg_subq.c.max_streak),
+    ).filter(StreakRecord.is_hidden.is_(False))
+    if period_start is not None:
+        earliest_q = earliest_q.filter(StreakRecord.achieved_at >= period_start)
+    earliest_subq = earliest_q.group_by(StreakRecord.user_id, agg_subq.c.max_streak).subquery()
+
+    completed_rows = (
+        db.query(User, earliest_subq.c.max_streak, earliest_subq.c.achieved_at)
+        .join(earliest_subq, User.id == earliest_subq.c.uid)
+        .filter(User.is_guest.is_(False), User.is_hidden.is_(False))
+        .all()
+    )
+    for user, max_streak, achieved_at in completed_rows:
+        best_by_user[user.id] = (user, int(max_streak), False, normalize_utc(achieved_at))
 
     # 2. Active ongoing streaks updated within period (exclude guests and hidden users)
     active_query = db.query(User).filter(

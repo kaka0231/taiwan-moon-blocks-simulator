@@ -54,6 +54,14 @@ const OUTCOME_LABEL: Record<ApiThrowOutcome, string> = {
 };
 
 const OAUTH_MERGE_KEY = "jiaobei_oauth_merge_guest_token";
+const OAUTH_STATE_KEY = "jiaobei_oauth_csrf_state";
+
+function createOAuthNonce(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
 
 function formatTaipeiTime(iso: string, withSeconds = false): string {
   try {
@@ -235,15 +243,24 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const code = params.get("code");
     const state = params.get("state");
-    if (code && (state === "github" || state === "discord")) {
+    if (code && state && (state.startsWith("github:") || state.startsWith("discord:"))) {
       const redirectUri = `${window.location.origin}${window.location.pathname}`;
+      const expectedState = sessionStorage.getItem(OAUTH_STATE_KEY);
+      sessionStorage.removeItem(OAUTH_STATE_KEY);
       const mergeToken = sessionStorage.getItem(OAUTH_MERGE_KEY);
       sessionStorage.removeItem(OAUTH_MERGE_KEY);
       window.history.replaceState({}, document.title, redirectUri);
 
+      if (!expectedState || state !== expectedState) {
+        setAuthError("登入驗證狀態已過期或不相符，請重新點擊登入");
+        setLoginModalOpen(true);
+        return;
+      }
+
+      const provider = state.startsWith("github:") ? "github" : "discord";
       setAuthLoading(true);
       const req =
-        state === "github"
+        provider === "github"
           ? api.githubLogin(code, redirectUri, mergeToken)
           : api.discordLogin(code, redirectUri, mergeToken);
       req
@@ -352,13 +369,16 @@ export default function App() {
     } else {
       sessionStorage.removeItem(OAUTH_MERGE_KEY);
     }
+    const csrfState = `${provider}:${createOAuthNonce()}`;
+    sessionStorage.setItem(OAUTH_STATE_KEY, csrfState);
+
     const redirectUri = `${window.location.origin}${window.location.pathname}`;
     if (provider === "github" && providers.github_client_id) {
       const url = new URL("https://github.com/login/oauth/authorize");
       url.searchParams.set("client_id", providers.github_client_id);
       url.searchParams.set("redirect_uri", redirectUri);
       url.searchParams.set("scope", "read:user user:email");
-      url.searchParams.set("state", "github");
+      url.searchParams.set("state", csrfState);
       window.location.href = url.toString();
     } else if (provider === "discord" && providers.discord_client_id) {
       const url = new URL("https://discord.com/api/oauth2/authorize");
@@ -366,7 +386,7 @@ export default function App() {
       url.searchParams.set("redirect_uri", redirectUri);
       url.searchParams.set("response_type", "code");
       url.searchParams.set("scope", "identify email");
-      url.searchParams.set("state", "discord");
+      url.searchParams.set("state", csrfState);
       window.location.href = url.toString();
     }
   };

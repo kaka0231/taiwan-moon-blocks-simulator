@@ -1,4 +1,5 @@
 import secrets
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -13,6 +14,7 @@ from .schemas import GameHistoryResponse, StreakRecordItem, ThrowLogItem, ThrowO
 router = APIRouter(prefix="/api/game", tags=["game"])
 
 THROW_COOLDOWN_SECONDS = 0.8
+_cooldown_lock = threading.Lock()
 _last_throw_monotonic: dict[int, float] = {}
 
 OUTCOME_METADATA: dict[ThrowOutcome, tuple[str, str]] = {
@@ -32,21 +34,39 @@ def roll_jiaobei() -> ThrowOutcome:
     return "yinjiao"
 
 
+def _check_throw_cooldown(user_id: int) -> None:
+    if THROW_COOLDOWN_SECONDS <= 0:
+        return
+    now_mono = time.monotonic()
+    with _cooldown_lock:
+        if len(_last_throw_monotonic) > 5000:
+            cutoff = now_mono - max(THROW_COOLDOWN_SECONDS * 10, 60.0)
+            stale = [uid for uid, ts in _last_throw_monotonic.items() if ts < cutoff]
+            for uid in stale:
+                del _last_throw_monotonic[uid]
+        last_mono = _last_throw_monotonic.get(user_id)
+        if last_mono is not None and (now_mono - last_mono) < THROW_COOLDOWN_SECONDS:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="擲筊太快囉，請誠心稍候再擲！",
+            )
+        _last_throw_monotonic[user_id] = now_mono
+
+
 @router.post("/throw", response_model=ThrowResponse)
 def throw_jiaobei(
     body: ThrowRequest,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ThrowResponse:
-    if THROW_COOLDOWN_SECONDS > 0:
-        now_mono = time.monotonic()
-        last_mono = _last_throw_monotonic.get(user.id)
-        if last_mono is not None and (now_mono - last_mono) < THROW_COOLDOWN_SECONDS:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="擲筊太快囉，請誠心稍候再擲！",
-            )
-        _last_throw_monotonic[user.id] = now_mono
+    _check_throw_cooldown(user.id)
+
+    # Lock the user row on PostgreSQL to prevent concurrent streak race conditions
+    dialect_name = db.bind.dialect.name if db.bind is not None else ""
+    if dialect_name == "postgresql":
+        locked_user = db.query(User).filter(User.id == user.id).with_for_update().first()
+        if locked_user is not None:
+            user = locked_user
 
     now = datetime.now(timezone.utc)
     wish = body.wish_text.strip() if body.wish_text else None

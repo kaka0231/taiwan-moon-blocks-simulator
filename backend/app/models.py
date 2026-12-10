@@ -22,6 +22,7 @@ class User(Base):
     username: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True, index=True)
     password_hash: Mapped[str | None] = mapped_column(String(256), nullable=True)
     email: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_guest: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_hidden: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     display_name: Mapped[str] = mapped_column(String(64), nullable=False)

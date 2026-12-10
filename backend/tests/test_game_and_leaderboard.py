@@ -28,6 +28,12 @@ def client():
         finally:
             db.close()
 
+    from app import auth as auth_mod
+
+    auth_mod.login_rate_limiter.clear()
+    auth_mod.register_rate_limiter.clear()
+    auth_mod.guest_rate_limiter.clear()
+
     app.dependency_overrides[get_db] = override_get_db
     with TestClient(app) as test_client:
         yield test_client, TestingSessionLocal
@@ -161,10 +167,17 @@ def test_admin_endpoints_and_authorization(client, monkeypatch):
     monkeypatch.setattr(settings, "admin_emails", "admin@example.com")
 
     db = SessionLocal()
-    admin_user = User(display_name="管理員", email="admin@example.com", is_guest=False, google_sub="sub-admin")
+    admin_user = User(
+        display_name="管理員",
+        email="admin@example.com",
+        email_verified=True,
+        is_guest=False,
+        google_sub="sub-admin",
+    )
     normal_user = User(
         display_name="惡意玩家",
         email="player@example.com",
+        email_verified=True,
         is_guest=False,
         google_sub="sub-player",
         current_streak=50,
@@ -336,4 +349,67 @@ def test_throw_rate_limiting(client, monkeypatch):
 
     second = test_client.post("/api/game/throw", json={}, headers=headers)
     assert second.status_code == 429
+
+
+def test_security_hardening_regressions(client, monkeypatch):
+    from app import auth as auth_mod
+    from app.config import settings
+
+    test_client, SessionLocal = client
+    monkeypatch.setattr(settings, "admin_emails", "boss@example.com")
+
+    # 1. Password registration with an admin's email MUST NOT grant admin privileges
+    spoof = test_client.post(
+        "/api/auth/register",
+        json={"account": "boss@example.com", "password": "password123", "display_name": "假管理員"},
+    )
+    assert spoof.status_code == 200
+    assert spoof.json()["user"]["is_admin"] is False
+    spoof_headers = {"Authorization": f"Bearer {spoof.json()['access_token']}"}
+    assert test_client.get("/api/admin/users", headers=spoof_headers).status_code == 403
+
+    # 2. Admin user sorting ranks active streak (20) above completed streak (1)
+    db = SessionLocal()
+    real_admin = User(
+        display_name="真管理員",
+        email="boss@example.com",
+        email_verified=True,
+        is_guest=False,
+        google_sub="sub-boss",
+        current_streak=0,
+    )
+    active_champ = User(
+        display_name="連勝進行王",
+        email="active@example.com",
+        email_verified=True,
+        is_guest=False,
+        google_sub="sub-active",
+        current_streak=20,
+    )
+    small_completed = User(
+        display_name="小分玩家",
+        email="small@example.com",
+        email_verified=True,
+        is_guest=False,
+        google_sub="sub-small",
+        current_streak=0,
+    )
+    db.add_all([real_admin, active_champ, small_completed])
+    db.commit()
+    db.refresh(real_admin)
+    db.refresh(small_completed)
+    db.add(StreakRecord(user_id=small_completed.id, streak_count=1, ended_by="xiaojiao"))
+    db.commit()
+    real_admin_id = real_admin.id
+    db.close()
+
+    admin_headers = {"Authorization": f"Bearer {auth_mod.create_access_token(real_admin_id)}"}
+    users_page = test_client.get("/api/admin/users?user_type=registered&sort=streak_desc", headers=admin_headers).json()
+    assert users_page["items"][0]["display_name"] == "連勝進行王"
+
+    # 3. Auth login rate limiter blocks brute-force bursts
+    monkeypatch.setattr(auth_mod.login_rate_limiter, "max_requests", 2)
+    assert test_client.post("/api/auth/login", json={"account": "boss@example.com", "password": "bad"}).status_code == 401
+    assert test_client.post("/api/auth/login", json={"account": "boss@example.com", "password": "bad"}).status_code == 401
+    assert test_client.post("/api/auth/login", json={"account": "boss@example.com", "password": "bad"}).status_code == 429
 

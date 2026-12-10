@@ -2,7 +2,7 @@ import math
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 from .auth import get_current_user, is_user_admin
@@ -158,6 +158,7 @@ def list_admin_users(
     )
 
     best_expr = func.coalesce(streak_subq.c.max_rec, 0)
+    effective_best_expr = case((best_expr > User.current_streak, best_expr), else_=User.current_streak)
     query = (
         db.query(User, best_expr.label("max_rec"))
         .outerjoin(streak_subq, User.id == streak_subq.c.uid)
@@ -180,7 +181,7 @@ def list_admin_users(
     if sort == "newest":
         query = query.order_by(User.created_at.desc(), User.id.desc())
     else:
-        query = query.order_by(best_expr.desc(), User.current_streak.desc(), User.id.asc())
+        query = query.order_by(effective_best_expr.desc(), User.current_streak.desc(), User.id.asc())
 
     rows = query.offset((page - 1) * page_size).limit(page_size).all()
     items = [

@@ -4,7 +4,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 import requests as http_requests
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from .config import settings
 from .database import get_db
 from .models import StreakRecord, ThrowLog, User
+from .ratelimit import SlidingWindowRateLimiter, get_client_ip
 from .schemas import (
     AuthProvidersResponse,
     AuthResponse,
@@ -29,6 +30,11 @@ from .schemas import (
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 security = HTTPBearer(auto_error=False)
+
+# IP-based sliding-window rate limiters to prevent brute-force & DB flooding
+login_rate_limiter = SlidingWindowRateLimiter(max_requests=15, window_seconds=60)
+register_rate_limiter = SlidingWindowRateLimiter(max_requests=10, window_seconds=300)
+guest_rate_limiter = SlidingWindowRateLimiter(max_requests=15, window_seconds=300)
 
 
 def hash_password(password: str) -> str:
@@ -70,7 +76,13 @@ def get_user_best_streak(db: Session, user: User) -> int:
 
 
 def is_user_admin(user: User) -> bool:
-    return bool(not user.is_guest and user.email and user.email.lower() in settings.admin_email_set)
+    """Grant admin privileges ONLY to non-guest accounts with a verified email in ADMIN_EMAILS."""
+    return bool(
+        not user.is_guest
+        and user.email_verified
+        and user.email
+        and user.email.lower() in settings.admin_email_set
+    )
 
 
 def to_user_public(db: Session, user: User) -> UserPublic:
@@ -108,6 +120,17 @@ def merge_guest_into_user(db: Session, target_user: User, merge_guest_token: str
 
     adopted_active = 0
     if guest.current_streak > target_user.current_streak:
+        # Archive target user's previous active streak before replacing it
+        if target_user.current_streak > 0:
+            db.add(
+                StreakRecord(
+                    user_id=target_user.id,
+                    streak_count=target_user.current_streak,
+                    wish_text=target_user.current_wish,
+                    ended_by="merged",
+                    achieved_at=target_user.current_streak_updated_at or datetime.now(timezone.utc),
+                )
+            )
         target_user.current_streak = guest.current_streak
         target_user.current_streak_updated_at = guest.current_streak_updated_at or datetime.now(timezone.utc)
         if guest.current_wish and not target_user.current_wish:
@@ -157,12 +180,18 @@ def get_auth_providers() -> AuthProvidersResponse:
 
 
 @router.post("/guest", response_model=AuthResponse)
-def guest_login(body: GuestLoginRequest, db: Session = Depends(get_db)) -> AuthResponse:
+def guest_login(
+    body: GuestLoginRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> AuthResponse:
+    guest_rate_limiter.check(get_client_ip(request), detail="建立訪客過於頻繁，請稍後再試")
+
     name = body.display_name.strip()
     if not name:
         name = f"虔誠香客 #{secrets.randbelow(9000) + 1000}"
 
-    user = User(display_name=name, is_guest=True)
+    user = User(display_name=name, is_guest=True, email_verified=False)
     db.add(user)
     db.commit()
     db.refresh(user)
@@ -172,7 +201,13 @@ def guest_login(body: GuestLoginRequest, db: Session = Depends(get_db)) -> AuthR
 
 
 @router.post("/register", response_model=AuthResponse)
-def register_with_password(body: RegisterRequest, db: Session = Depends(get_db)) -> AuthResponse:
+def register_with_password(
+    body: RegisterRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> AuthResponse:
+    register_rate_limiter.check(get_client_ip(request), detail="註冊過於頻繁，請稍後再試")
+
     raw_account = body.account.strip().lower()
     if not raw_account or " " in raw_account:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="帳號或 Email 不能包含空白")
@@ -190,9 +225,11 @@ def register_with_password(body: RegisterRequest, db: Session = Depends(get_db))
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="此帳號或 Email 已被註冊，請直接登入")
 
     display_name = body.display_name.strip() or (raw_account.split("@")[0] if is_email else raw_account)
+    # Password registrations do NOT verify email ownership, so email_verified stays False
     user = User(
         username=raw_account,
         email=raw_account if is_email else None,
+        email_verified=False,
         password_hash=hash_password(body.password),
         is_guest=False,
         display_name=display_name[:32],
@@ -207,7 +244,13 @@ def register_with_password(body: RegisterRequest, db: Session = Depends(get_db))
 
 
 @router.post("/login", response_model=AuthResponse)
-def login_with_password(body: PasswordLoginRequest, db: Session = Depends(get_db)) -> AuthResponse:
+def login_with_password(
+    body: PasswordLoginRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> AuthResponse:
+    login_rate_limiter.check(get_client_ip(request), detail="登入嘗試過於頻繁，請 1 分鐘後再試")
+
     raw_account = body.account.strip().lower()
     user = (
         db.query(User)
@@ -248,6 +291,7 @@ def google_login(body: GoogleLoginRequest, db: Session = Depends(get_db)) -> Aut
 
     display_name = (id_info.get("name") or id_info.get("email") or "Google 香客")[:64]
     email = (id_info.get("email") or "").strip().lower() or None
+    email_verified = bool(email and id_info.get("email_verified") is True)
     avatar_url = id_info.get("picture")
 
     user = db.query(User).filter(User.google_sub == google_sub).first()
@@ -255,15 +299,19 @@ def google_login(body: GoogleLoginRequest, db: Session = Depends(get_db)) -> Aut
         user = User(
             google_sub=google_sub,
             email=email,
+            email_verified=email_verified,
             is_guest=False,
             display_name=display_name,
             avatar_url=avatar_url,
         )
         db.add(user)
     else:
-        user.display_name = display_name
-        user.email = email
-        user.avatar_url = avatar_url
+        # Preserve user's custom display_name; only sync verified email and avatar
+        if email:
+            user.email = email
+            user.email_verified = email_verified
+        if avatar_url:
+            user.avatar_url = avatar_url
 
     db.commit()
     db.refresh(user)
@@ -312,18 +360,22 @@ def github_login(body: OAuthCodeLoginRequest, db: Session = Depends(get_db)) -> 
     if not github_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="無效的 GitHub 帳號")
 
-    email = (profile.get("email") or "").strip().lower() or None
-    if not email:
-        emails_res = http_requests.get(
-            "https://api.github.com/user/emails",
-            headers={"Authorization": f"Bearer {gh_token}", "Accept": "application/json"},
-            timeout=10,
-        )
-        if emails_res.ok and isinstance(emails_res.json(), list):
-            for entry in emails_res.json():
-                if entry.get("primary") and entry.get("verified") and entry.get("email"):
-                    email = str(entry["email"]).strip().lower()
-                    break
+    # Fetch verified primary email from GitHub /user/emails
+    email: str | None = None
+    email_verified = False
+    emails_res = http_requests.get(
+        "https://api.github.com/user/emails",
+        headers={"Authorization": f"Bearer {gh_token}", "Accept": "application/json"},
+        timeout=10,
+    )
+    if emails_res.ok and isinstance(emails_res.json(), list):
+        for entry in emails_res.json():
+            if entry.get("primary") and entry.get("verified") and entry.get("email"):
+                email = str(entry["email"]).strip().lower()
+                email_verified = True
+                break
+    if not email and profile.get("email"):
+        email = str(profile["email"]).strip().lower()
 
     display_name = (profile.get("name") or profile.get("login") or "GitHub 香客")[:64]
     avatar_url = profile.get("avatar_url")
@@ -333,16 +385,18 @@ def github_login(body: OAuthCodeLoginRequest, db: Session = Depends(get_db)) -> 
         user = User(
             github_id=github_id,
             email=email,
+            email_verified=email_verified,
             is_guest=False,
             display_name=display_name,
             avatar_url=avatar_url,
         )
         db.add(user)
     else:
-        user.display_name = display_name
         if email:
             user.email = email
-        user.avatar_url = avatar_url
+            user.email_verified = email_verified
+        if avatar_url:
+            user.avatar_url = avatar_url
 
     db.commit()
     db.refresh(user)
@@ -393,7 +447,9 @@ def discord_login(body: OAuthCodeLoginRequest, db: Session = Depends(get_db)) ->
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="無效的 Discord 帳號")
 
     display_name = (profile.get("global_name") or profile.get("username") or "Discord 香客")[:64]
-    email = (profile.get("email") or "").strip().lower() or None
+    raw_email = (profile.get("email") or "").strip().lower() or None
+    email_verified = bool(raw_email and profile.get("verified") is True)
+    email = raw_email if email_verified else None
     avatar_hash = profile.get("avatar")
     avatar_url = f"https://cdn.discordapp.com/avatars/{discord_id}/{avatar_hash}.png" if avatar_hash else None
 
@@ -402,16 +458,18 @@ def discord_login(body: OAuthCodeLoginRequest, db: Session = Depends(get_db)) ->
         user = User(
             discord_id=discord_id,
             email=email,
+            email_verified=email_verified,
             is_guest=False,
             display_name=display_name,
             avatar_url=avatar_url,
         )
         db.add(user)
     else:
-        user.display_name = display_name
         if email:
             user.email = email
-        user.avatar_url = avatar_url
+            user.email_verified = email_verified
+        if avatar_url:
+            user.avatar_url = avatar_url
 
     db.commit()
     db.refresh(user)
