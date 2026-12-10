@@ -61,6 +61,7 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
 
   // Debounce search input
   useEffect(() => {
@@ -111,8 +112,44 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
   }, [userType, tab, appliedQuery, visibility, minStreak, sort, page]);
 
   useEffect(() => {
+    setSelectedIds([]);
     void loadData();
   }, [loadData]);
+
+  const currentPageIds = tab === "streaks" ? streaks.map((s) => s.id) : users.map((u) => u.id);
+  const allPageSelected =
+    currentPageIds.length > 0 && currentPageIds.every((id) => selectedIds.includes(id));
+
+  const toggleSelectOne = (id: number) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAllOnPage = () => {
+    if (allPageSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(currentPageIds);
+    }
+  };
+
+  const handleBatchHide = async (hidden: boolean) => {
+    if (selectedIds.length === 0) return;
+    setBusyKey(hidden ? "batch-hide" : "batch-unhide");
+    try {
+      if (tab === "users") {
+        await api.adminBatchHideUsers(selectedIds, hidden);
+      } else {
+        await api.adminBatchHideStreaks(selectedIds, hidden);
+      }
+      setSelectedIds([]);
+      await loadData();
+      onMutated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "批量操作失敗");
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   const handleSwitchUserType = (next: "registered" | "guest") => {
     setUserType(next);
@@ -383,6 +420,43 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
 
       {error && <p className="text-xs text-red-400">{error}</p>}
 
+      {/* Bulk Action Bar when rows are selected */}
+      {!isGuestView && selectedIds.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D99B38]/45 bg-[#2A1C13] px-3.5 py-2 text-xs text-[#F2DFC1]">
+          <span>
+            已選取 <strong className="text-[#E8B85B] tabular-nums">{selectedIds.length}</strong>{" "}
+            {tab === "users" ? "位玩家" : "筆紀錄"}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleBatchHide(true)}
+              disabled={busyKey === "batch-hide"}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#A91F1A] px-3 py-1 text-xs font-bold text-white hover:bg-[#8E1814] disabled:opacity-50"
+            >
+              <EyeOff className="h-3.5 w-3.5" />
+              {busyKey === "batch-hide" ? "處理中..." : "批量隱藏"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleBatchHide(false)}
+              disabled={busyKey === "batch-unhide"}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#D4A456]/40 bg-[#241814] px-3 py-1 text-xs font-semibold text-[#E8D5B7] hover:border-[#D99B38] disabled:opacity-50"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              批量取消隱藏
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="text-[#B5A798] hover:text-white"
+            >
+              清除選取
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Spacious Data Table */}
       <div className="flex-1 overflow-auto rounded-xl border border-[#D4A456]/20 bg-[#120B09]/80 temple-scroll">
         {loading && streaks.length === 0 && users.length === 0 ? (
@@ -396,6 +470,17 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
             <table className="w-full text-left text-xs">
               <thead className="sticky top-0 border-b border-[#D4A456]/20 bg-[#1B120F] text-[#B5A798]">
                 <tr>
+                  {!isGuestView && (
+                    <th className="w-10 px-3 py-2.5">
+                      <input
+                        type="checkbox"
+                        checked={allPageSelected}
+                        onChange={toggleSelectAllOnPage}
+                        aria-label="全選本頁紀錄"
+                        className="h-4 w-4 cursor-pointer accent-[#D99B38]"
+                      />
+                    </th>
+                  )}
                   <th className="px-3.5 py-2.5">{isGuestView ? "訪客" : "玩家"}</th>
                   <th className="px-3 py-2.5">連勝數</th>
                   <th className="px-3 py-2.5">問事內容</th>
@@ -409,6 +494,17 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
                   const effectivelyHidden = !isGuestView && (s.is_hidden || s.user_hidden);
                   return (
                     <tr key={s.id} className={effectivelyHidden ? "bg-[#221614]/60 opacity-75" : "hover:bg-[#1D1310]"}>
+                      {!isGuestView && (
+                        <td className="px-3 py-2.5">
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.includes(s.id)}
+                            onChange={() => toggleSelectOne(s.id)}
+                            aria-label={`選取紀錄 ${s.id}`}
+                            className="h-4 w-4 cursor-pointer accent-[#D99B38]"
+                          />
+                        </td>
+                      )}
                       <td className="px-3.5 py-2.5">
                         <div className="font-semibold text-[#F5EFE6]">{s.display_name}</div>
                         <div className="text-[11px] text-[#8C7D70]">{s.email || `訪客 ID ${s.user_id}`}</div>
@@ -472,6 +568,17 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
           <table className="w-full text-left text-xs">
             <thead className="sticky top-0 border-b border-[#D4A456]/20 bg-[#1B120F] text-[#B5A798]">
               <tr>
+                {!isGuestView && (
+                  <th className="w-10 px-3 py-2.5">
+                    <input
+                      type="checkbox"
+                      checked={allPageSelected}
+                      onChange={toggleSelectAllOnPage}
+                      aria-label="全選本頁玩家"
+                      className="h-4 w-4 cursor-pointer accent-[#D99B38]"
+                    />
+                  </th>
+                )}
                 <th className="px-3.5 py-2.5">{isGuestView ? "訪客" : "玩家"}</th>
                 <th className="px-3 py-2.5">目前連勝</th>
                 <th className="px-3 py-2.5">歷史最佳</th>
@@ -482,6 +589,17 @@ export function AdminPanel({ currentUserId, onMutated }: AdminPanelProps) {
             <tbody className="divide-y divide-[#D4A456]/10">
               {users.map((u) => (
                 <tr key={u.id} className={!isGuestView && u.is_hidden ? "bg-[#221614]/60 opacity-75" : "hover:bg-[#1D1310]"}>
+                  {!isGuestView && (
+                    <td className="px-3 py-2.5">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.includes(u.id)}
+                        onChange={() => toggleSelectOne(u.id)}
+                        aria-label={`選取玩家 ${u.display_name}`}
+                        className="h-4 w-4 cursor-pointer accent-[#D99B38]"
+                      />
+                    </td>
+                  )}
                   <td className="px-3.5 py-2.5">
                     <div className="font-semibold text-[#F5EFE6]">{u.display_name}</div>
                     <div className="text-[11px] text-[#8C7D70]">{u.email || `訪客 ID ${u.id}`}</div>

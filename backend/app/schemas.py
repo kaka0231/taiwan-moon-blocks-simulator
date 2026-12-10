@@ -172,3 +172,8 @@ class AdminUsersPageResponse(BaseModel):
     page_size: int
     total_pages: int
     stats: AdminStats
+
+
+class AdminBatchHideRequest(BaseModel):
+    ids: list[int] = Field(..., min_length=1, max_length=200)
+    hidden: bool

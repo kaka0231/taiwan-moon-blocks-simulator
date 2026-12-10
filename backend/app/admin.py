@@ -9,6 +9,7 @@ from .auth import get_current_user, is_user_admin
 from .database import get_db
 from .models import StreakRecord, User
 from .schemas import (
+    AdminBatchHideRequest,
     AdminStats,
     AdminStreakItem,
     AdminStreaksPageResponse,
@@ -203,6 +204,36 @@ def list_admin_users(
         total_pages=total_pages,
         stats=compute_admin_stats(db),
     )
+
+
+@router.post("/users/batch-hide")
+def batch_hide_users(
+    body: AdminBatchHideRequest,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, int | bool]:
+    updated = (
+        db.query(User)
+        .filter(User.id.in_(body.ids), User.is_guest.is_(False))
+        .update({User.is_hidden: body.hidden}, synchronize_session=False)
+    )
+    db.commit()
+    return {"updated": int(updated), "is_hidden": body.hidden}
+
+
+@router.post("/streaks/batch-hide")
+def batch_hide_streaks(
+    body: AdminBatchHideRequest,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, int | bool]:
+    updated = (
+        db.query(StreakRecord)
+        .filter(StreakRecord.id.in_(body.ids))
+        .update({StreakRecord.is_hidden: body.hidden}, synchronize_session=False)
+    )
+    db.commit()
+    return {"updated": int(updated), "is_hidden": body.hidden}
 
 
 @router.post("/users/{user_id}/toggle-hide")

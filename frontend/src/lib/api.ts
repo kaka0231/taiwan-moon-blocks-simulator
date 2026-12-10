@@ -310,9 +310,21 @@ export const api = {
       method: "POST",
     }),
 
+  adminBatchHideUsers: (ids: number[], hidden: boolean) =>
+    request<{ updated: number; is_hidden: boolean }>("/api/admin/users/batch-hide", {
+      method: "POST",
+      body: JSON.stringify({ ids, hidden }),
+    }),
+
   adminToggleHideStreak: (recordId: number) =>
     request<{ is_hidden: boolean }>(`/api/admin/streaks/${recordId}/toggle-hide`, {
       method: "POST",
+    }),
+
+  adminBatchHideStreaks: (ids: number[], hidden: boolean) =>
+    request<{ updated: number; is_hidden: boolean }>("/api/admin/streaks/batch-hide", {
+      method: "POST",
+      body: JSON.stringify({ ids, hidden }),
     }),
 
   adminResetStreak: (userId: number) =>

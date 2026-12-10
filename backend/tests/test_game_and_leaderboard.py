@@ -226,6 +226,24 @@ def test_admin_endpoints_and_authorization(client, monkeypatch):
     assert unhide_res.json()["is_hidden"] is False
     assert len(test_client.get("/api/leaderboard?period=all_time").json()["entries"]) == 1
 
+    # Batch hide & unhide users
+    batch_hide = test_client.post(
+        "/api/admin/users/batch-hide",
+        json={"ids": [normal_user_id], "hidden": True},
+        headers=admin_headers,
+    )
+    assert batch_hide.status_code == 200
+    assert batch_hide.json()["updated"] == 1
+    assert test_client.get("/api/leaderboard?period=all_time").json()["entries"] == []
+
+    batch_unhide = test_client.post(
+        "/api/admin/users/batch-hide",
+        json={"ids": [normal_user_id], "hidden": False},
+        headers=admin_headers,
+    )
+    assert batch_unhide.status_code == 200
+    assert len(test_client.get("/api/leaderboard?period=all_time").json()["entries"]) == 1
+
     # Hide specific streak record -> record hidden, only active streak (50) remains
     assert test_client.post(f"/api/admin/streaks/{bad_record_id}/toggle-hide", headers=admin_headers).json()["is_hidden"] is True
     assert test_client.get("/api/leaderboard?period=all_time").json()["entries"][0]["best_streak"] == 50
