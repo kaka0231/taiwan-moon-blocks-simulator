@@ -1,7 +1,8 @@
 import secrets
+import time
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from .auth import get_current_user, get_user_best_streak
@@ -10,6 +11,9 @@ from .models import StreakRecord, ThrowLog, User
 from .schemas import GameHistoryResponse, StreakRecordItem, ThrowLogItem, ThrowOutcome, ThrowRequest, ThrowResponse
 
 router = APIRouter(prefix="/api/game", tags=["game"])
+
+THROW_COOLDOWN_SECONDS = 0.8
+_last_throw_monotonic: dict[int, float] = {}
 
 OUTCOME_METADATA: dict[ThrowOutcome, tuple[str, str]] = {
     "shengjiao": ("聖筊", "神明應允！一平一凸，吉兆連連，連續聖筊 +1！"),
@@ -34,6 +38,16 @@ def throw_jiaobei(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ThrowResponse:
+    if THROW_COOLDOWN_SECONDS > 0:
+        now_mono = time.monotonic()
+        last_mono = _last_throw_monotonic.get(user.id)
+        if last_mono is not None and (now_mono - last_mono) < THROW_COOLDOWN_SECONDS:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="擲筊太快囉，請誠心稍候再擲！",
+            )
+        _last_throw_monotonic[user.id] = now_mono
+
     now = datetime.now(timezone.utc)
     wish = body.wish_text.strip() if body.wish_text else None
     if wish:

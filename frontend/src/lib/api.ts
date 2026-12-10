@@ -15,6 +15,13 @@ export interface AuthResponse {
   access_token: string;
   token_type: string;
   user: UserPublic;
+  merged_guest_records?: number;
+}
+
+export interface AuthProvidersResponse {
+  google_enabled: boolean;
+  github_client_id: string | null;
+  discord_client_id: string | null;
 }
 
 export interface ThrowResponse {
@@ -183,16 +190,62 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 export const api = {
   healthCheck: () => request<{ status: string }>("/api/health"),
 
+  getAuthProviders: () => request<AuthProvidersResponse>("/api/auth/providers"),
+
   guestLogin: (displayName: string) =>
     request<AuthResponse>("/api/auth/guest", {
       method: "POST",
       body: JSON.stringify({ display_name: displayName }),
     }),
 
-  googleLogin: (credential: string) =>
+  registerWithPassword: (account: string, password: string, displayName: string, mergeGuestToken?: string | null) =>
+    request<AuthResponse>("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify({
+        account,
+        password,
+        display_name: displayName,
+        merge_guest_token: mergeGuestToken || null,
+      }),
+    }),
+
+  loginWithPassword: (account: string, password: string, mergeGuestToken?: string | null) =>
+    request<AuthResponse>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({
+        account,
+        password,
+        merge_guest_token: mergeGuestToken || null,
+      }),
+    }),
+
+  googleLogin: (credential: string, mergeGuestToken?: string | null) =>
     request<AuthResponse>("/api/auth/google", {
       method: "POST",
-      body: JSON.stringify({ credential }),
+      body: JSON.stringify({
+        credential,
+        merge_guest_token: mergeGuestToken || null,
+      }),
+    }),
+
+  githubLogin: (code: string, redirectUri: string, mergeGuestToken?: string | null) =>
+    request<AuthResponse>("/api/auth/github", {
+      method: "POST",
+      body: JSON.stringify({
+        code,
+        redirect_uri: redirectUri,
+        merge_guest_token: mergeGuestToken || null,
+      }),
+    }),
+
+  discordLogin: (code: string, redirectUri: string, mergeGuestToken?: string | null) =>
+    request<AuthResponse>("/api/auth/discord", {
+      method: "POST",
+      body: JSON.stringify({
+        code,
+        redirect_uri: redirectUri,
+        merge_guest_token: mergeGuestToken || null,
+      }),
     }),
 
   getMe: () => request<UserPublic>("/api/auth/me"),

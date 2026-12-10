@@ -6,4 +6,15 @@ export default defineConfig({
   resolve: {
     preserveSymlinks: true,
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          "vendor-three": ["three"],
+          "vendor-react": ["react", "react-dom"],
+          "vendor-ui": ["lucide-react", "@react-oauth/google"],
+        },
+      },
+    },
+  },
 });

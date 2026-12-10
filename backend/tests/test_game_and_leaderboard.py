@@ -43,6 +43,7 @@ def test_health_check(client):
 
 def test_guest_can_play_and_rename_but_excluded_from_leaderboard(client, monkeypatch):
     test_client, _ = client
+    monkeypatch.setattr("app.game.THROW_COOLDOWN_SECONDS", 0)
 
     # 1. Guest login & rename
     login_res = test_client.post("/api/auth/guest", json={"display_name": "測試香客"})
@@ -239,4 +240,82 @@ def test_admin_endpoints_and_authorization(client, monkeypatch):
     assert test_client.delete(f"/api/admin/streaks/{bad_record_id}", headers=admin_headers).status_code == 200
     assert test_client.delete(f"/api/admin/users/{admin_user_id}", headers=admin_headers).status_code == 400
     assert test_client.delete(f"/api/admin/users/{normal_user_id}", headers=admin_headers).status_code == 200
+
+
+def test_password_register_login_and_guest_merge(client, monkeypatch):
+    test_client, _ = client
+    monkeypatch.setattr("app.game.THROW_COOLDOWN_SECONDS", 0)
+
+    # 1. Guest plays and gets 4 consecutive Shengjiao
+    guest_res = test_client.post("/api/auth/guest", json={"display_name": "好運訪客"})
+    assert guest_res.status_code == 200
+    guest_token = guest_res.json()["access_token"]
+    guest_headers = {"Authorization": f"Bearer {guest_token}"}
+
+    monkeypatch.setattr("app.game.roll_jiaobei", lambda: "shengjiao")
+    for _ in range(4):
+        assert test_client.post("/api/game/throw", json={"wish_text": "中大獎"}, headers=guest_headers).status_code == 200
+
+    # Guest is NOT on leaderboard yet
+    assert test_client.get("/api/leaderboard?period=daily").json()["entries"] == []
+
+    # 2. Register with account + password and seamlessly merge guest record!
+    reg = test_client.post(
+        "/api/auth/register",
+        json={
+            "account": "lucky_player@example.com",
+            "password": "mysecretpassword",
+            "display_name": "轉正香客",
+            "merge_guest_token": guest_token,
+        },
+    )
+    assert reg.status_code == 200
+    reg_data = reg.json()
+    assert reg_data["merged_guest_records"] >= 4
+    assert reg_data["user"]["current_streak"] == 4
+    assert reg_data["user"]["is_guest"] is False
+
+    # Merged streak immediately appears on daily leaderboard!
+    lb = test_client.get("/api/leaderboard?period=daily").json()
+    assert len(lb["entries"]) == 1
+    assert lb["entries"][0]["display_name"] == "轉正香客"
+    assert lb["entries"][0]["best_streak"] == 4
+
+    # Duplicate registration rejected
+    dup = test_client.post(
+        "/api/auth/register",
+        json={"account": "lucky_player@example.com", "password": "anotherpassword"},
+    )
+    assert dup.status_code == 409
+
+    # Wrong password rejected, correct password succeeds
+    bad_login = test_client.post(
+        "/api/auth/login",
+        json={"account": "lucky_player@example.com", "password": "wrong"},
+    )
+    assert bad_login.status_code == 401
+
+    ok_login = test_client.post(
+        "/api/auth/login",
+        json={"account": "lucky_player@example.com", "password": "mysecretpassword"},
+    )
+    assert ok_login.status_code == 200
+    assert ok_login.json()["user"]["best_streak"] == 4
+
+
+def test_throw_rate_limiting(client, monkeypatch):
+    from app import game as game_mod
+
+    test_client, _ = client
+    game_mod._last_throw_monotonic.clear()
+    monkeypatch.setattr("app.game.THROW_COOLDOWN_SECONDS", 5.0)
+
+    guest = test_client.post("/api/auth/guest", json={"display_name": "手速王"}).json()
+    headers = {"Authorization": f"Bearer {guest['access_token']}"}
+
+    first = test_client.post("/api/game/throw", json={}, headers=headers)
+    assert first.status_code == 200
+
+    second = test_client.post("/api/game/throw", json={}, headers=headers)
+    assert second.status_code == 429
 

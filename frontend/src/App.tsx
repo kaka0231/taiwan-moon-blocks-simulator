@@ -25,6 +25,7 @@ import {
   api,
   getStoredToken,
   setStoredToken,
+  type AuthProvidersResponse,
   type GameHistoryResponse,
   type LeaderboardPeriod,
   type LeaderboardResponse,
@@ -50,6 +51,21 @@ const OUTCOME_LABEL: Record<ApiThrowOutcome, string> = {
   xiaojiao: "笑筊",
   yinjiao: "陰筊",
 };
+
+const OAUTH_MERGE_KEY = "jiaobei_oauth_merge_guest_token";
+
+function triggerHaptic(outcome: ApiThrowOutcome): void {
+  if (typeof navigator === "undefined" || typeof navigator.vibrate !== "function") return;
+  try {
+    if (outcome === "shengjiao") {
+      navigator.vibrate([35, 45, 35]);
+    } else {
+      navigator.vibrate(25);
+    }
+  } catch {
+    // Ignore unsupported or blocked vibration
+  }
+}
 
 function mapServerToSceneOutcome(res: ThrowResponse): SceneThrowOutcome {
   const randomSwap = Math.random() < 0.5;
@@ -78,11 +94,22 @@ function mapServerToSceneOutcome(res: ThrowResponse): SceneThrowOutcome {
 export default function App() {
   const viewportRef = useRef<JiaobeiViewportHandle | null>(null);
 
-  // Auth state (Google user or DB-backed guest)
+  // Auth state (Google/GitHub/Discord/Password user or DB-backed guest)
   const [user, setUser] = useState<UserPublic | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [accountInput, setAccountInput] = useState("");
+  const [passwordInput, setPasswordInput] = useState("");
+  const [nicknameInput, setNicknameInput] = useState("");
+  const [mergeGuestChecked, setMergeGuestChecked] = useState(true);
+  const [providers, setProviders] = useState<AuthProvidersResponse>({
+    google_enabled: Boolean(GOOGLE_CLIENT_ID),
+    github_client_id: null,
+    discord_client_id: null,
+  });
   const [editingName, setEditingName] = useState(false);
   const [newNameInput, setNewNameInput] = useState("");
 
@@ -164,6 +191,50 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Discover enabled OAuth providers & handle GitHub / Discord OAuth redirect callback
+  useEffect(() => {
+    api
+      .getAuthProviders()
+      .then((res) => setProviders(res))
+      .catch(() => {
+        // Keep defaults
+      });
+
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("code");
+    const state = params.get("state");
+    if (code && (state === "github" || state === "discord")) {
+      const redirectUri = `${window.location.origin}${window.location.pathname}`;
+      const mergeToken = sessionStorage.getItem(OAUTH_MERGE_KEY);
+      sessionStorage.removeItem(OAUTH_MERGE_KEY);
+      window.history.replaceState({}, document.title, redirectUri);
+
+      setAuthLoading(true);
+      const req =
+        state === "github"
+          ? api.githubLogin(code, redirectUri, mergeToken)
+          : api.discordLogin(code, redirectUri, mergeToken);
+      req
+        .then((res) => {
+          setStoredToken(res.access_token);
+          setUser(res.user);
+          setLoginModalOpen(false);
+          if (res.merged_guest_records && res.merged_guest_records > 0) {
+            setAuthNotice(`已將您先前的訪客戰績無縫轉正合併至帳號！`);
+          }
+          void fetchHistory();
+          void fetchLeaderboard(period);
+        })
+        .catch((err) => {
+          setAuthError(err instanceof Error ? err.message : "第三方登入失敗");
+          setLoginModalOpen(true);
+        })
+        .finally(() => setAuthLoading(false));
+    }
+    // Run once on initial mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     const token = getStoredToken();
     if (!token) return;
@@ -190,21 +261,81 @@ export default function App() {
     });
   }, []);
 
+  const getMergeTokenIfEnabled = (): string | null => {
+    if (!mergeGuestChecked || !user?.is_guest) return null;
+    return getStoredToken();
+  };
+
+  const applyAuthSuccess = (res: { access_token: string; user: UserPublic; merged_guest_records?: number }) => {
+    setStoredToken(res.access_token);
+    setUser(res.user);
+    setLoginModalOpen(false);
+    setAccountInput("");
+    setPasswordInput("");
+    setNicknameInput("");
+    if (res.merged_guest_records && res.merged_guest_records > 0) {
+      setAuthNotice("已將您先前的訪客戰績無縫轉正合併至帳號！");
+      window.setTimeout(() => setAuthNotice(null), 5000);
+    }
+    void fetchHistory();
+    void fetchLeaderboard(period);
+  };
+
+  const handlePasswordAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthLoading(true);
+    try {
+      const mergeToken = getMergeTokenIfEnabled();
+      const res =
+        authMode === "register"
+          ? await api.registerWithPassword(accountInput, passwordInput, nicknameInput, mergeToken)
+          : await api.loginWithPassword(accountInput, passwordInput, mergeToken);
+      applyAuthSuccess(res);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : authMode === "register" ? "註冊失敗" : "登入失敗");
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
   const handleGoogleSuccess = async (credential?: string) => {
     if (!credential) return;
     setAuthError(null);
     setAuthLoading(true);
     try {
-      const res = await api.googleLogin(credential);
-      setStoredToken(res.access_token);
-      setUser(res.user);
-      setLoginModalOpen(false);
-      void fetchHistory();
-      void fetchLeaderboard(period);
+      const res = await api.googleLogin(credential, getMergeTokenIfEnabled());
+      applyAuthSuccess(res);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : "Google 登入失敗");
     } finally {
       setAuthLoading(false);
+    }
+  };
+
+  const handleStartOAuthRedirect = (provider: "github" | "discord") => {
+    const mergeToken = getMergeTokenIfEnabled();
+    if (mergeToken) {
+      sessionStorage.setItem(OAUTH_MERGE_KEY, mergeToken);
+    } else {
+      sessionStorage.removeItem(OAUTH_MERGE_KEY);
+    }
+    const redirectUri = `${window.location.origin}${window.location.pathname}`;
+    if (provider === "github" && providers.github_client_id) {
+      const url = new URL("https://github.com/login/oauth/authorize");
+      url.searchParams.set("client_id", providers.github_client_id);
+      url.searchParams.set("redirect_uri", redirectUri);
+      url.searchParams.set("scope", "read:user user:email");
+      url.searchParams.set("state", "github");
+      window.location.href = url.toString();
+    } else if (provider === "discord" && providers.discord_client_id) {
+      const url = new URL("https://discord.com/api/oauth2/authorize");
+      url.searchParams.set("client_id", providers.discord_client_id);
+      url.searchParams.set("redirect_uri", redirectUri);
+      url.searchParams.set("response_type", "code");
+      url.searchParams.set("scope", "identify email");
+      url.searchParams.set("state", "discord");
+      window.location.href = url.toString();
     }
   };
 
@@ -268,6 +399,7 @@ export default function App() {
     const res = pendingResRef.current;
     if (!res) return;
 
+    triggerHaptic(res.result);
     setSettledRes(res);
     setUser((prev) =>
       prev
@@ -493,6 +625,12 @@ export default function App() {
           </div>
         )}
 
+        {authNotice && (
+          <div className="pointer-events-auto mb-2 rounded-xl border border-emerald-400/40 bg-emerald-950/90 px-4 py-2 text-xs font-medium text-emerald-100 shadow-xl backdrop-blur">
+            {authNotice}
+          </div>
+        )}
+
         {settledRes && outcomeMeta && (
           <div
             className="pointer-events-auto max-w-xl rounded-xl border border-[#D4A456]/35 bg-[#1B120F]/92 px-6 py-3.5 text-center shadow-2xl backdrop-blur"
@@ -648,27 +786,142 @@ export default function App() {
             >
               <X className="h-5 w-5" />
             </button>
-            <h2 className="font-display text-xl font-bold text-[#F5EFE6]">登入</h2>
-            <p className="mt-1.5 text-xs leading-relaxed text-[#B5A798]">
-              登入後即可將連續聖筊紀錄列入每日、週、累積排行榜，並保留個人戰績。
+            <h2 className="font-display text-xl font-bold text-[#F5EFE6]">
+              {authMode === "login" ? "登入" : "註冊新帳號"}
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-[#B5A798]">
+              登入後即可將連續聖筊紀錄列入每日、週、累積排行榜，並跨裝置保留個人戰績。
             </p>
 
-            <div className="mt-5 flex flex-col items-center">
-              {GOOGLE_CLIENT_ID ? (
+            {/* Guest Streak Seamless Upgrade Checkbox */}
+            {user?.is_guest && (user.current_streak > 0 || user.best_streak > 0) && (
+              <label className="mt-3 flex cursor-pointer items-center gap-2 rounded-xl border border-[#D99B38]/40 bg-[#2A1C13] px-3.5 py-2.5 text-xs text-[#F2DFC1]">
+                <input
+                  type="checkbox"
+                  checked={mergeGuestChecked}
+                  onChange={(e) => setMergeGuestChecked(e.target.checked)}
+                  className="h-4 w-4 accent-[#D99B38]"
+                />
+                <span>
+                  無縫轉正：合併我剛剛的訪客戰績（目前連勝 <strong>{user.current_streak}</strong> / 最佳{" "}
+                  <strong>{user.best_streak}</strong>）
+                </span>
+              </label>
+            )}
+
+            {/* Login / Register Mode Switch */}
+            <div className="mt-4 grid grid-cols-2 gap-1 rounded-xl border border-[#D4A456]/20 bg-[#120B09] p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode("login");
+                  setAuthError(null);
+                }}
+                className={`rounded-lg py-1.5 text-xs font-semibold transition ${
+                  authMode === "login" ? "bg-[#A91F1A] text-white" : "text-[#B5A798] hover:text-white"
+                }`}
+              >
+                帳號登入
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode("register");
+                  setAuthError(null);
+                }}
+                className={`rounded-lg py-1.5 text-xs font-semibold transition ${
+                  authMode === "register" ? "bg-[#A91F1A] text-white" : "text-[#B5A798] hover:text-white"
+                }`}
+              >
+                註冊帳號
+              </button>
+            </div>
+
+            {/* Account / Email + Password Form */}
+            <form onSubmit={(e) => void handlePasswordAuthSubmit(e)} className="mt-3.5 flex flex-col gap-2.5">
+              <input
+                type="text"
+                required
+                minLength={3}
+                maxLength={64}
+                value={accountInput}
+                onChange={(e) => setAccountInput(e.target.value)}
+                placeholder="帳號或 Email（至少 3 字元）"
+                className="rounded-xl border border-[#D4A456]/30 bg-[#110B09] px-3.5 py-2.5 text-sm text-[#F5EFE6] placeholder-[#7B6B5D] focus:border-[#D99B38] focus:outline-none"
+              />
+              {authMode === "register" && (
+                <input
+                  type="text"
+                  maxLength={32}
+                  value={nicknameInput}
+                  onChange={(e) => setNicknameInput(e.target.value)}
+                  placeholder="排行榜顯示暱稱（選填）"
+                  className="rounded-xl border border-[#D4A456]/30 bg-[#110B09] px-3.5 py-2.5 text-sm text-[#F5EFE6] placeholder-[#7B6B5D] focus:border-[#D99B38] focus:outline-none"
+                />
+              )}
+              <input
+                type="password"
+                required
+                minLength={authMode === "register" ? 6 : 1}
+                maxLength={128}
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                placeholder={authMode === "register" ? "設定密碼（至少 6 字元）" : "密碼"}
+                className="rounded-xl border border-[#D4A456]/30 bg-[#110B09] px-3.5 py-2.5 text-sm text-[#F5EFE6] placeholder-[#7B6B5D] focus:border-[#D99B38] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={authLoading}
+                className="mt-1 rounded-xl bg-[#A91F1A] py-2.5 text-sm font-bold text-[#F5EFE6] transition hover:bg-[#8E1814] disabled:opacity-50"
+              >
+                {authLoading ? "處理中..." : authMode === "login" ? "登入" : "立即註冊並登入"}
+              </button>
+            </form>
+
+            {/* Divider */}
+            <div className="my-4 flex items-center gap-3 text-[11px] text-[#8C7D70]">
+              <div className="h-px flex-1 bg-[#D4A456]/20" />
+              <span>或使用第三方快速登入</span>
+              <div className="h-px flex-1 bg-[#D4A456]/20" />
+            </div>
+
+            {/* Social OAuth Buttons */}
+            <div className="flex flex-col items-center gap-2.5">
+              {GOOGLE_CLIENT_ID && (
                 <div className={authLoading ? "pointer-events-none opacity-60" : ""}>
                   <GoogleLogin
                     onSuccess={(cred) => void handleGoogleSuccess(cred.credential)}
-                    onError={() => setAuthError("登入視窗取消或發生錯誤")}
+                    onError={() => setAuthError("Google 登入視窗取消或發生錯誤")}
                   />
-                </div>
-              ) : (
-                <div className="w-full rounded-xl border border-[#D4A456]/25 bg-[#241814] px-3.5 py-2.5 text-xs text-[#DFD3C3]">
-                  尚未設定 <code className="text-[#E8B85B]">VITE_GOOGLE_CLIENT_ID</code>，暫無法使用帳號登入。
                 </div>
               )}
 
-              {authLoading && <p className="mt-3 text-xs text-[#E8B85B]">驗證登入中，請稍候...</p>}
-              {authError && <p className="mt-3 text-xs text-red-400">{authError}</p>}
+              {(providers.github_client_id || providers.discord_client_id) && (
+                <div className="flex w-full gap-2">
+                  {providers.github_client_id && (
+                    <button
+                      type="button"
+                      disabled={authLoading}
+                      onClick={() => handleStartOAuthRedirect("github")}
+                      className="flex-1 rounded-xl border border-[#D4A456]/25 bg-[#24292F] py-2 text-xs font-bold text-white transition hover:brightness-110 disabled:opacity-50"
+                    >
+                      GitHub 登入
+                    </button>
+                  )}
+                  {providers.discord_client_id && (
+                    <button
+                      type="button"
+                      disabled={authLoading}
+                      onClick={() => handleStartOAuthRedirect("discord")}
+                      className="flex-1 rounded-xl border border-[#D4A456]/25 bg-[#5865F2] py-2 text-xs font-bold text-white transition hover:brightness-110 disabled:opacity-50"
+                    >
+                      Discord 登入
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {authError && <p className="mt-1 text-xs text-red-400">{authError}</p>}
             </div>
           </div>
         </div>

@@ -23,6 +23,13 @@ class AuthResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserPublic
+    merged_guest_records: int = 0
+
+
+class AuthProvidersResponse(BaseModel):
+    google_enabled: bool
+    github_client_id: str | None = None
+    discord_client_id: str | None = None
 
 
 class GuestLoginRequest(BaseModel):
@@ -35,6 +42,26 @@ class UpdateNameRequest(BaseModel):
 
 class GoogleLoginRequest(BaseModel):
     credential: str = Field(..., min_length=10)
+    merge_guest_token: str | None = None
+
+
+class RegisterRequest(BaseModel):
+    account: str = Field(..., min_length=3, max_length=64)
+    password: str = Field(..., min_length=6, max_length=128)
+    display_name: str = Field(default="", max_length=32)
+    merge_guest_token: str | None = None
+
+
+class PasswordLoginRequest(BaseModel):
+    account: str = Field(..., min_length=3, max_length=64)
+    password: str = Field(..., min_length=1, max_length=128)
+    merge_guest_token: str | None = None
+
+
+class OAuthCodeLoginRequest(BaseModel):
+    code: str = Field(..., min_length=4)
+    redirect_uri: str = Field(..., min_length=8, max_length=512)
+    merge_guest_token: str | None = None
 
 
 class ThrowRequest(BaseModel):

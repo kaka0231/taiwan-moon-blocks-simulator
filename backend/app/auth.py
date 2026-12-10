@@ -1,27 +1,67 @@
+import hashlib
+import hmac
 import secrets
 from datetime import datetime, timedelta, timezone
 
+import requests as http_requests
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
 from jose import JWTError, jwt
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from .config import settings
 from .database import get_db
-from .models import StreakRecord, User
-from .schemas import AuthResponse, GoogleLoginRequest, GuestLoginRequest, UpdateNameRequest, UserPublic
+from .models import StreakRecord, ThrowLog, User
+from .schemas import (
+    AuthProvidersResponse,
+    AuthResponse,
+    GoogleLoginRequest,
+    GuestLoginRequest,
+    OAuthCodeLoginRequest,
+    PasswordLoginRequest,
+    RegisterRequest,
+    UpdateNameRequest,
+    UserPublic,
+)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 security = HTTPBearer(auto_error=False)
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt.encode("utf-8"), n=16384, r=8, p=1)
+    return f"scrypt${salt}${dk.hex()}"
+
+
+def verify_password(password: str, stored_hash: str | None) -> bool:
+    if not stored_hash or not stored_hash.startswith("scrypt$"):
+        return False
+    parts = stored_hash.split("$")
+    if len(parts) != 3:
+        return False
+    _, salt, expected_hex = parts
+    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt.encode("utf-8"), n=16384, r=8, p=1)
+    return hmac.compare_digest(dk.hex(), expected_hex)
 
 
 def create_access_token(user_id: int) -> str:
     expire = datetime.now(timezone.utc) + timedelta(minutes=settings.jwt_expire_minutes)
     payload = {"sub": str(user_id), "exp": expire}
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+
+
+def decode_user_id_from_token(token: str | None) -> int | None:
+    if not token:
+        return None
+    try:
+        payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+        return int(payload.get("sub", ""))
+    except (JWTError, ValueError):
+        return None
 
 
 def get_user_best_streak(db: Session, user: User) -> int:
@@ -45,6 +85,41 @@ def to_user_public(db: Session, user: User) -> UserPublic:
     )
 
 
+def merge_guest_into_user(db: Session, target_user: User, merge_guest_token: str | None) -> int:
+    """Seamlessly transfer a guest's throws, streak records, and active streak to a logged-in account."""
+    guest_id = decode_user_id_from_token(merge_guest_token)
+    if not guest_id or guest_id == target_user.id:
+        return 0
+
+    guest = db.get(User, guest_id)
+    if not guest or not guest.is_guest:
+        return 0
+
+    moved_streaks = (
+        db.query(StreakRecord)
+        .filter(StreakRecord.user_id == guest.id)
+        .update({StreakRecord.user_id: target_user.id}, synchronize_session=False)
+    )
+    moved_throws = (
+        db.query(ThrowLog)
+        .filter(ThrowLog.user_id == guest.id)
+        .update({ThrowLog.user_id: target_user.id}, synchronize_session=False)
+    )
+
+    adopted_active = 0
+    if guest.current_streak > target_user.current_streak:
+        target_user.current_streak = guest.current_streak
+        target_user.current_streak_updated_at = guest.current_streak_updated_at or datetime.now(timezone.utc)
+        if guest.current_wish and not target_user.current_wish:
+            target_user.current_wish = guest.current_wish
+        adopted_active = 1
+
+    db.delete(guest)
+    db.commit()
+    db.refresh(target_user)
+    return int(moved_streaks + moved_throws + adopted_active)
+
+
 def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
     db: Session = Depends(get_db),
@@ -52,10 +127,8 @@ def get_current_user(
     if not credentials:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="請先登入或使用訪客模式")
 
-    try:
-        payload = jwt.decode(credentials.credentials, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
-        user_id = int(payload.get("sub", ""))
-    except (JWTError, ValueError):
+    user_id = decode_user_id_from_token(credentials.credentials)
+    if user_id is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="登入憑證無效或已過期")
 
     user = db.get(User, user_id)
@@ -70,12 +143,17 @@ def get_optional_user(
 ) -> User | None:
     if not credentials:
         return None
-    try:
-        payload = jwt.decode(credentials.credentials, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
-        user_id = int(payload.get("sub", ""))
-    except (JWTError, ValueError):
-        return None
-    return db.get(User, user_id)
+    user_id = decode_user_id_from_token(credentials.credentials)
+    return db.get(User, user_id) if user_id is not None else None
+
+
+@router.get("/providers", response_model=AuthProvidersResponse)
+def get_auth_providers() -> AuthProvidersResponse:
+    return AuthProvidersResponse(
+        google_enabled=bool(settings.google_client_id),
+        github_client_id=settings.github_client_id or None,
+        discord_client_id=settings.discord_client_id or None,
+    )
 
 
 @router.post("/guest", response_model=AuthResponse)
@@ -93,12 +171,66 @@ def guest_login(body: GuestLoginRequest, db: Session = Depends(get_db)) -> AuthR
     return AuthResponse(access_token=token, user=to_user_public(db, user))
 
 
+@router.post("/register", response_model=AuthResponse)
+def register_with_password(body: RegisterRequest, db: Session = Depends(get_db)) -> AuthResponse:
+    raw_account = body.account.strip().lower()
+    if not raw_account or " " in raw_account:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="帳號或 Email 不能包含空白")
+
+    is_email = "@" in raw_account
+    existing = (
+        db.query(User)
+        .filter(
+            User.is_guest.is_(False),
+            or_(User.username == raw_account, User.email == raw_account),
+        )
+        .first()
+    )
+    if existing:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="此帳號或 Email 已被註冊，請直接登入")
+
+    display_name = body.display_name.strip() or (raw_account.split("@")[0] if is_email else raw_account)
+    user = User(
+        username=raw_account,
+        email=raw_account if is_email else None,
+        password_hash=hash_password(body.password),
+        is_guest=False,
+        display_name=display_name[:32],
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    merged = merge_guest_into_user(db, user, body.merge_guest_token)
+    token = create_access_token(user.id)
+    return AuthResponse(access_token=token, user=to_user_public(db, user), merged_guest_records=merged)
+
+
+@router.post("/login", response_model=AuthResponse)
+def login_with_password(body: PasswordLoginRequest, db: Session = Depends(get_db)) -> AuthResponse:
+    raw_account = body.account.strip().lower()
+    user = (
+        db.query(User)
+        .filter(
+            User.is_guest.is_(False),
+            or_(User.username == raw_account, User.email == raw_account),
+        )
+        .first()
+    )
+    if not user or not verify_password(body.password, user.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="帳號或密碼錯誤")
+
+    merged = merge_guest_into_user(db, user, body.merge_guest_token)
+    token = create_access_token(user.id)
+    return AuthResponse(access_token=token, user=to_user_public(db, user), merged_guest_records=merged)
+
+
 @router.post("/google", response_model=AuthResponse)
 def google_login(body: GoogleLoginRequest, db: Session = Depends(get_db)) -> AuthResponse:
     if not settings.google_client_id:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="後端尚未設定 GOOGLE_CLIENT_ID，請先使用訪客模式或完成 Google OAuth 設定",
+            detail="後端尚未設定 GOOGLE_CLIENT_ID",
         )
 
     try:
@@ -136,8 +268,157 @@ def google_login(body: GoogleLoginRequest, db: Session = Depends(get_db)) -> Aut
     db.commit()
     db.refresh(user)
 
+    merged = merge_guest_into_user(db, user, body.merge_guest_token)
     token = create_access_token(user.id)
-    return AuthResponse(access_token=token, user=to_user_public(db, user))
+    return AuthResponse(access_token=token, user=to_user_public(db, user), merged_guest_records=merged)
+
+
+@router.post("/github", response_model=AuthResponse)
+def github_login(body: OAuthCodeLoginRequest, db: Session = Depends(get_db)) -> AuthResponse:
+    if not settings.github_client_id or not settings.github_client_secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="後端尚未設定 GitHub OAuth (GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET)",
+        )
+
+    token_res = http_requests.post(
+        "https://github.com/login/oauth/access_token",
+        headers={"Accept": "application/json"},
+        json={
+            "client_id": settings.github_client_id,
+            "client_secret": settings.github_client_secret,
+            "code": body.code,
+            "redirect_uri": body.redirect_uri,
+        },
+        timeout=15,
+    )
+    if not token_res.ok:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="GitHub 授權交換失敗")
+
+    gh_token = token_res.json().get("access_token")
+    if not gh_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="GitHub 授權碼無效或已過期")
+
+    profile_res = http_requests.get(
+        "https://api.github.com/user",
+        headers={"Authorization": f"Bearer {gh_token}", "Accept": "application/json"},
+        timeout=15,
+    )
+    if not profile_res.ok:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="無法讀取 GitHub 用戶資訊")
+
+    profile = profile_res.json()
+    github_id = str(profile.get("id") or "")
+    if not github_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="無效的 GitHub 帳號")
+
+    email = (profile.get("email") or "").strip().lower() or None
+    if not email:
+        emails_res = http_requests.get(
+            "https://api.github.com/user/emails",
+            headers={"Authorization": f"Bearer {gh_token}", "Accept": "application/json"},
+            timeout=10,
+        )
+        if emails_res.ok and isinstance(emails_res.json(), list):
+            for entry in emails_res.json():
+                if entry.get("primary") and entry.get("verified") and entry.get("email"):
+                    email = str(entry["email"]).strip().lower()
+                    break
+
+    display_name = (profile.get("name") or profile.get("login") or "GitHub 香客")[:64]
+    avatar_url = profile.get("avatar_url")
+
+    user = db.query(User).filter(User.github_id == github_id).first()
+    if not user:
+        user = User(
+            github_id=github_id,
+            email=email,
+            is_guest=False,
+            display_name=display_name,
+            avatar_url=avatar_url,
+        )
+        db.add(user)
+    else:
+        user.display_name = display_name
+        if email:
+            user.email = email
+        user.avatar_url = avatar_url
+
+    db.commit()
+    db.refresh(user)
+
+    merged = merge_guest_into_user(db, user, body.merge_guest_token)
+    token = create_access_token(user.id)
+    return AuthResponse(access_token=token, user=to_user_public(db, user), merged_guest_records=merged)
+
+
+@router.post("/discord", response_model=AuthResponse)
+def discord_login(body: OAuthCodeLoginRequest, db: Session = Depends(get_db)) -> AuthResponse:
+    if not settings.discord_client_id or not settings.discord_client_secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="後端尚未設定 Discord OAuth (DISCORD_CLIENT_ID / DISCORD_CLIENT_SECRET)",
+        )
+
+    token_res = http_requests.post(
+        "https://discord.com/api/oauth2/token",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        data={
+            "client_id": settings.discord_client_id,
+            "client_secret": settings.discord_client_secret,
+            "grant_type": "authorization_code",
+            "code": body.code,
+            "redirect_uri": body.redirect_uri,
+        },
+        timeout=15,
+    )
+    if not token_res.ok:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Discord 授權交換失敗")
+
+    dc_token = token_res.json().get("access_token")
+    if not dc_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Discord 授權碼無效或已過期")
+
+    profile_res = http_requests.get(
+        "https://discord.com/api/users/@me",
+        headers={"Authorization": f"Bearer {dc_token}"},
+        timeout=15,
+    )
+    if not profile_res.ok:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="無法讀取 Discord 用戶資訊")
+
+    profile = profile_res.json()
+    discord_id = str(profile.get("id") or "")
+    if not discord_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="無效的 Discord 帳號")
+
+    display_name = (profile.get("global_name") or profile.get("username") or "Discord 香客")[:64]
+    email = (profile.get("email") or "").strip().lower() or None
+    avatar_hash = profile.get("avatar")
+    avatar_url = f"https://cdn.discordapp.com/avatars/{discord_id}/{avatar_hash}.png" if avatar_hash else None
+
+    user = db.query(User).filter(User.discord_id == discord_id).first()
+    if not user:
+        user = User(
+            discord_id=discord_id,
+            email=email,
+            is_guest=False,
+            display_name=display_name,
+            avatar_url=avatar_url,
+        )
+        db.add(user)
+    else:
+        user.display_name = display_name
+        if email:
+            user.email = email
+        user.avatar_url = avatar_url
+
+    db.commit()
+    db.refresh(user)
+
+    merged = merge_guest_into_user(db, user, body.merge_guest_token)
+    token = create_access_token(user.id)
+    return AuthResponse(access_token=token, user=to_user_public(db, user), merged_guest_records=merged)
 
 
 @router.get("/me", response_model=UserPublic)

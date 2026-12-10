@@ -9,6 +9,10 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60 * 24 * 7  # 7 days
     google_client_id: str = ""
+    github_client_id: str = ""
+    github_client_secret: str = ""
+    discord_client_id: str = ""
+    discord_client_secret: str = ""
     frontend_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     admin_emails: str = ""
 

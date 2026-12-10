@@ -17,6 +17,10 @@ class User(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     google_sub: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True, index=True)
+    github_id: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True, index=True)
+    discord_id: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True, index=True)
+    username: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True, index=True)
+    password_hash: Mapped[str | None] = mapped_column(String(256), nullable=True)
     email: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     is_guest: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_hidden: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
