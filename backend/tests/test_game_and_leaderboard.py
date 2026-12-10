@@ -150,3 +150,54 @@ def test_daily_weekly_alltime_boundaries_only_logged_in_users(client):
     all_time = test_client.get("/api/leaderboard?period=all_time").json()
     assert [e["display_name"] for e in all_time["entries"]] == ["歷史王", "今日王"]
     assert all_time["entries"][0]["best_streak"] == 12
+
+
+def test_admin_endpoints_and_authorization(client, monkeypatch):
+    from app.auth import create_access_token
+    from app.config import settings
+
+    test_client, SessionLocal = client
+    monkeypatch.setattr(settings, "admin_emails", "admin@example.com")
+
+    db = SessionLocal()
+    admin_user = User(display_name="管理員", email="admin@example.com", is_guest=False, google_sub="sub-admin")
+    normal_user = User(
+        display_name="惡意玩家",
+        email="player@example.com",
+        is_guest=False,
+        google_sub="sub-player",
+        current_streak=50,
+    )
+    db.add_all([admin_user, normal_user])
+    db.commit()
+    db.refresh(admin_user)
+    db.refresh(normal_user)
+
+    bad_record = StreakRecord(user_id=normal_user.id, streak_count=999, ended_by="xiaojiao")
+    db.add(bad_record)
+    db.commit()
+    db.refresh(bad_record)
+    bad_record_id = bad_record.id
+    normal_user_id = normal_user.id
+    admin_user_id = admin_user.id
+    db.close()
+
+    normal_headers = {"Authorization": f"Bearer {create_access_token(normal_user_id)}"}
+    admin_headers = {"Authorization": f"Bearer {create_access_token(admin_user_id)}"}
+
+    # Non-admin must be rejected with 403
+    assert test_client.get("/api/admin/overview", headers=normal_headers).status_code == 403
+    assert test_client.get("/api/auth/me", headers=normal_headers).json()["is_admin"] is False
+
+    # Admin sees is_admin=True and can fetch overview
+    assert test_client.get("/api/auth/me", headers=admin_headers).json()["is_admin"] is True
+    ov = test_client.get("/api/admin/overview", headers=admin_headers)
+    assert ov.status_code == 200
+    assert len(ov.json()["streaks"]) == 1
+
+    # Admin can reset streak, delete bad streak record, and delete malicious user
+    assert test_client.post(f"/api/admin/users/{normal_user_id}/reset-streak", headers=admin_headers).status_code == 200
+    assert test_client.delete(f"/api/admin/streaks/{bad_record_id}", headers=admin_headers).status_code == 200
+    assert test_client.delete(f"/api/admin/users/{admin_user_id}", headers=admin_headers).status_code == 400
+    assert test_client.delete(f"/api/admin/users/{normal_user_id}", headers=admin_headers).status_code == 200
+

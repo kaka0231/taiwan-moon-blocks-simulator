@@ -11,6 +11,7 @@ class UserPublic(BaseModel):
     id: int
     display_name: str
     is_guest: bool
+    is_admin: bool = False
     avatar_url: str | None = None
     current_streak: int
     best_streak: int = 0
@@ -94,3 +95,29 @@ class LeaderboardResponse(BaseModel):
     timezone: str = "Asia/Taipei (UTC+8)"
     entries: list[LeaderboardEntry]
     my_rank: LeaderboardEntry | None = None
+
+
+class AdminUserItem(BaseModel):
+    id: int
+    display_name: str
+    email: str | None = None
+    is_guest: bool
+    current_streak: int
+    best_streak: int
+    created_at: datetime
+
+
+class AdminStreakItem(BaseModel):
+    id: int
+    user_id: int
+    display_name: str
+    is_guest: bool
+    streak_count: int
+    wish_text: str | None = None
+    ended_by: str
+    achieved_at: datetime
+
+
+class AdminOverviewResponse(BaseModel):
+    users: list[AdminUserItem]
+    streaks: list[AdminStreakItem]

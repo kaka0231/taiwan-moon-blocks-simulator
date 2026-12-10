@@ -5,9 +5,11 @@ import {
   ChevronUp,
   Flame,
   History,
+  Loader2,
   LogOut,
   Pencil,
   RotateCcw,
+  Shield,
   Trophy,
   UserCheck,
   Volume2,
@@ -16,6 +18,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { templeAudio } from "./audio/woodSound";
+import { AdminPanel } from "./components/AdminPanel";
 import { JiaobeiViewport, type JiaobeiViewportHandle } from "./components/JiaobeiViewport";
 import { LeaderboardPanel } from "./components/LeaderboardPanel";
 import {
@@ -98,8 +101,9 @@ export default function App() {
   const [isRequesting, setIsRequesting] = useState(false);
   const [throwError, setThrowError] = useState<string | null>(null);
 
-  // Drawer state (leaderboard / history)
-  const [drawerOpen, setDrawerOpen] = useState<"leaderboard" | "history" | null>(null);
+  // Drawer state (leaderboard / history / admin)
+  const [drawerOpen, setDrawerOpen] = useState<"leaderboard" | "history" | "admin" | null>(null);
+  const [serverWaking, setServerWaking] = useState(false);
   const [period, setPeriod] = useState<LeaderboardPeriod>("daily");
   const [leaderboard, setLeaderboard] = useState<LeaderboardResponse | null>(null);
   const [lbLoading, setLbLoading] = useState(false);
@@ -130,6 +134,35 @@ export default function App() {
     } catch {
       // Ignore silent history fetch error
     }
+  }, []);
+
+  // Pre-warm Render backend on page load and show a friendly waking banner if cold-starting
+  useEffect(() => {
+    let settled = false;
+    const slowTimer = window.setTimeout(() => {
+      if (!settled) setServerWaking(true);
+    }, 1500);
+
+    api
+      .healthCheck()
+      .then(() => {
+        settled = true;
+        window.clearTimeout(slowTimer);
+        setServerWaking(false);
+        void fetchLeaderboard(period);
+      })
+      .catch(() => {
+        settled = true;
+        window.clearTimeout(slowTimer);
+        setServerWaking(false);
+      });
+
+    return () => {
+      settled = true;
+      window.clearTimeout(slowTimer);
+    };
+    // Run once on initial mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -359,6 +392,17 @@ export default function App() {
             </button>
           )}
 
+          {user?.is_admin && (
+            <button
+              type="button"
+              onClick={() => setDrawerOpen("admin")}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E8B85B]/45 bg-[#2D1D12] px-3 py-1.5 text-[#E8B85B] transition hover:border-[#E8B85B]"
+            >
+              <Shield className="h-4 w-4" />
+              <span className="hidden sm:inline">管理後台</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleToggleMute}
@@ -429,8 +473,15 @@ export default function App() {
         </nav>
       </header>
 
-      {/* Top-Center Floating Result Banner */}
+      {/* Top-Center Floating Result & Warmup Banner */}
       <div className="pointer-events-none fixed inset-x-0 top-16 z-10 flex flex-col items-center px-4 pt-3">
+        {serverWaking && (
+          <div className="pointer-events-auto mb-2 flex items-center gap-2 rounded-xl border border-[#D99B38]/45 bg-[#21150F]/95 px-4 py-2 text-xs text-[#F5E6CC] shadow-xl backdrop-blur">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E8B85B]" />
+            <span>正在喚醒雲端廟宇伺服器（首次開啟約需 20–40 秒），喚醒後擲筊即刻順暢…</span>
+          </div>
+        )}
+
         {settledRes && outcomeMeta && (
           <div
             className="pointer-events-auto max-w-xl rounded-xl border border-[#D4A456]/35 bg-[#1B120F]/92 px-6 py-3.5 text-center shadow-2xl backdrop-blur"
@@ -665,6 +716,19 @@ export default function App() {
                     個人戰績
                   </button>
                 )}
+                {user?.is_admin && (
+                  <button
+                    type="button"
+                    onClick={() => setDrawerOpen("admin")}
+                    className={`text-sm font-bold pb-1 transition ${
+                      drawerOpen === "admin"
+                        ? "border-b-2 border-[#D99B38] text-[#E8B85B]"
+                        : "text-[#9C8D7E] hover:text-[#E8B85B]"
+                    }`}
+                  >
+                    管理後台
+                  </button>
+                )}
               </div>
               <button
                 type="button"
@@ -701,6 +765,14 @@ export default function App() {
                   onRefresh={() => void fetchLeaderboard(period)}
                 />
               </>
+            ) : drawerOpen === "admin" && user?.is_admin ? (
+              <AdminPanel
+                currentUserId={user.id}
+                onMutated={() => {
+                  void fetchLeaderboard(period);
+                  void fetchHistory();
+                }}
+              />
             ) : (
               <div className="max-h-[55vh] overflow-y-auto space-y-4 pr-1 temple-scroll">
                 <div>

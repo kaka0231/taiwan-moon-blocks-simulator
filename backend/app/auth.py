@@ -29,11 +29,16 @@ def get_user_best_streak(db: Session, user: User) -> int:
     return max(recorded_max, user.current_streak)
 
 
+def is_user_admin(user: User) -> bool:
+    return bool(not user.is_guest and user.email and user.email.lower() in settings.admin_email_set)
+
+
 def to_user_public(db: Session, user: User) -> UserPublic:
     return UserPublic(
         id=user.id,
         display_name=user.display_name,
         is_guest=user.is_guest,
+        is_admin=is_user_admin(user),
         avatar_url=user.avatar_url,
         current_streak=user.current_streak,
         best_streak=get_user_best_streak(db, user),
@@ -110,12 +115,14 @@ def google_login(body: GoogleLoginRequest, db: Session = Depends(get_db)) -> Aut
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="無效的 Google 帳號資訊")
 
     display_name = (id_info.get("name") or id_info.get("email") or "Google 香客")[:64]
+    email = (id_info.get("email") or "").strip().lower() or None
     avatar_url = id_info.get("picture")
 
     user = db.query(User).filter(User.google_sub == google_sub).first()
     if not user:
         user = User(
             google_sub=google_sub,
+            email=email,
             is_guest=False,
             display_name=display_name,
             avatar_url=avatar_url,
@@ -123,6 +130,7 @@ def google_login(body: GoogleLoginRequest, db: Session = Depends(get_db)) -> Aut
         db.add(user)
     else:
         user.display_name = display_name
+        user.email = email
         user.avatar_url = avatar_url
 
     db.commit()

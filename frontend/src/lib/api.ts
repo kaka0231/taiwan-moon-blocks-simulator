@@ -5,6 +5,7 @@ export interface UserPublic {
   id: number;
   display_name: string;
   is_guest: boolean;
+  is_admin?: boolean;
   avatar_url: string | null;
   current_streak: number;
   best_streak: number;
@@ -66,6 +67,32 @@ export interface LeaderboardResponse {
   timezone: string;
   entries: LeaderboardEntry[];
   my_rank: LeaderboardEntry | null;
+}
+
+export interface AdminUserItem {
+  id: number;
+  display_name: string;
+  email: string | null;
+  is_guest: boolean;
+  current_streak: number;
+  best_streak: number;
+  created_at: string;
+}
+
+export interface AdminStreakItem {
+  id: number;
+  user_id: number;
+  display_name: string;
+  is_guest: boolean;
+  streak_count: number;
+  wish_text: string | null;
+  ended_by: string;
+  achieved_at: string;
+}
+
+export interface AdminOverviewResponse {
+  users: AdminUserItem[];
+  streaks: AdminStreakItem[];
 }
 
 const RAW_API_URL = (import.meta.env.VITE_API_URL as string | undefined) || "http://localhost:8000";
@@ -130,6 +157,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  healthCheck: () => request<{ status: string }>("/api/health"),
+
   guestLogin: (displayName: string) =>
     request<AuthResponse>("/api/auth/guest", {
       method: "POST",
@@ -160,4 +189,21 @@ export const api = {
 
   getLeaderboard: (period: LeaderboardPeriod) =>
     request<LeaderboardResponse>(`/api/leaderboard?period=${period}&limit=20`),
+
+  getAdminOverview: () => request<AdminOverviewResponse>("/api/admin/overview"),
+
+  adminResetStreak: (userId: number) =>
+    request<{ status: string }>(`/api/admin/users/${userId}/reset-streak`, {
+      method: "POST",
+    }),
+
+  adminDeleteStreak: (recordId: number) =>
+    request<{ status: string }>(`/api/admin/streaks/${recordId}`, {
+      method: "DELETE",
+    }),
+
+  adminDeleteUser: (userId: number) =>
+    request<{ status: string }>(`/api/admin/users/${userId}`, {
+      method: "DELETE",
+    }),
 };
