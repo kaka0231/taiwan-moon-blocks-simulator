@@ -138,6 +138,7 @@ export class JiaobeiScene {
   private phaseTime = 0;
   private activeOutcome: ThrowOutcome | null = null;
 
+  private currentPreset: CameraPreset = 'angled';
   private camPresetTarget: { pos: THREE.Vector3; look: THREE.Vector3 } | null = null;
   private frameId = 0;
   private disposed = false;
@@ -197,18 +198,20 @@ export class JiaobeiScene {
     this.scene.environmentIntensity = 0.65;
     pmrem.dispose();
 
-    // Camera
-    this.camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 60);
-    this.camera.position.copy(CAMERA_TARGETS.angled.pos);
+    // Camera (responsive FOV & distance for portrait mobile screens)
+    const aspect = width / height;
+    const initialCam = this.computeResponsiveCamera('angled', aspect);
+    this.camera = new THREE.PerspectiveCamera(initialCam.fov, aspect, 0.1, 60);
+    this.camera.position.copy(initialCam.pos);
 
     // OrbitControls
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.target.copy(CAMERA_TARGETS.angled.look);
+    this.controls.target.copy(initialCam.look);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.06;
     this.controls.enablePan = false;
     this.controls.minDistance = 2.6;
-    this.controls.maxDistance = 9.2;
+    this.controls.maxDistance = 13.5;
     this.controls.minPolarAngle = 0.15;
     this.controls.maxPolarAngle = Math.PI * 0.44;
     this.controls.addEventListener('start', () => {
@@ -307,11 +310,38 @@ export class JiaobeiScene {
     };
   }
 
+  private computeResponsiveCamera(
+    preset: CameraPreset,
+    aspect: number,
+  ): { pos: THREE.Vector3; look: THREE.Vector3; fov: number } {
+    const base = CAMERA_TARGETS[preset];
+    const look = base.look.clone();
+
+    if (aspect >= 1.0) {
+      return { pos: base.pos.clone(), look, fov: 40 };
+    }
+
+    // Portrait mobile / narrow viewport: widen FOV and pull camera back along view ray
+    const clampedAspect = Math.max(0.45, aspect);
+    const portraitFactor = (1.0 - clampedAspect) / 0.55; // 0 at square -> 1 on tall phone
+    const fov = 40 + portraitFactor * 14; // up to 54 deg on narrow phones
+    const distScale = 1.0 + portraitFactor * 0.45; // up to 1.45x farther back
+
+    const offset = base.pos.clone().sub(look).multiplyScalar(distScale);
+    // Slightly shift look target down on portrait so blocks stay framed above bottom dock
+    look.y -= portraitFactor * 0.18;
+    const pos = look.clone().add(offset);
+    return { pos, look, fov };
+  }
+
   private handleResize(): void {
     if (this.disposed) return;
     const width = Math.max(1, this.container.clientWidth);
     const height = Math.max(1, this.container.clientHeight);
-    this.camera.aspect = width / height;
+    const aspect = width / height;
+    const responsive = this.computeResponsiveCamera(this.currentPreset, aspect);
+    this.camera.fov = responsive.fov;
+    this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
   }
@@ -327,10 +357,15 @@ export class JiaobeiScene {
   }
 
   public setCameraPreset(preset: CameraPreset): void {
-    const t = CAMERA_TARGETS[preset];
+    this.currentPreset = preset;
+    const width = Math.max(1, this.container.clientWidth);
+    const height = Math.max(1, this.container.clientHeight);
+    const responsive = this.computeResponsiveCamera(preset, width / height);
+    this.camera.fov = responsive.fov;
+    this.camera.updateProjectionMatrix();
     this.camPresetTarget = {
-      pos: t.pos.clone(),
-      look: t.look.clone(),
+      pos: responsive.pos,
+      look: responsive.look,
     };
   }
 

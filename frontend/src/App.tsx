@@ -135,7 +135,9 @@ export default function App() {
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("angled");
   const [phase, setPhase] = useState<ThrowPhase>("idle_held");
   const [muted, setMuted] = useState(false);
-  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [dockCollapsed, setDockCollapsed] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth < 640 : false
+  );
 
   // Game & backend sync state
   const [wishText, setWishText] = useState("");
