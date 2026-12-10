@@ -176,6 +176,10 @@ export default function App() {
         window.clearTimeout(slowTimer);
         setServerWaking(false);
         void fetchLeaderboard(period);
+        void api
+          .getAuthProviders()
+          .then((res) => setProviders(res))
+          .catch(() => {});
       })
       .catch(() => {
         settled = true;
@@ -190,6 +194,15 @@ export default function App() {
     // Run once on initial mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Refresh enabled OAuth providers whenever login modal is opened
+  useEffect(() => {
+    if (!loginModalOpen) return;
+    api
+      .getAuthProviders()
+      .then((res) => setProviders(res))
+      .catch(() => {});
+  }, [loginModalOpen]);
 
   // Discover enabled OAuth providers & handle GitHub / Discord OAuth redirect callback
   useEffect(() => {
