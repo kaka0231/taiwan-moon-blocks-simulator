@@ -1,5 +1,20 @@
-import { Crown, Flame, RefreshCw, Trophy } from "lucide-react";
+import { Clock, Crown, Flame, RefreshCw, Trophy } from "lucide-react";
 import type { LeaderboardEntry, LeaderboardPeriod, LeaderboardResponse } from "../lib/api";
+
+function formatTaipeiTime(iso: string): string {
+  try {
+    return new Date(iso).toLocaleString("zh-TW", {
+      timeZone: "Asia/Taipei",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+  } catch {
+    return "";
+  }
+}
 
 interface LeaderboardPanelProps {
   period: LeaderboardPeriod;
@@ -69,11 +84,17 @@ function EntryRow({ entry, isMe }: { entry: LeaderboardEntry; isMe: boolean }) {
               <span className="rounded bg-[#2C1F1B] px-1.5 py-0.5 text-[10px] text-[#B5A798]">訪客</span>
             )}
           </div>
-          {entry.is_active_streak && (
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#E8B85B]">
-              <Flame className="h-3 w-3 animate-pulse" /> 連勝進行中
+          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px]">
+            {entry.is_active_streak && (
+              <span className="inline-flex items-center gap-1 font-medium text-[#E8B85B]">
+                <Flame className="h-3 w-3 animate-pulse" /> 連勝進行中
+              </span>
+            )}
+            <span className="inline-flex items-center gap-1 text-[#9C8D7E] tabular-nums">
+              <Clock className="h-3 w-3" />
+              {formatTaipeiTime(entry.achieved_at)}
             </span>
-          )}
+          </div>
         </div>
       </div>
 

@@ -3,6 +3,7 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
+  Clock,
   Flame,
   History,
   Loader2,
@@ -53,6 +54,22 @@ const OUTCOME_LABEL: Record<ApiThrowOutcome, string> = {
 };
 
 const OAUTH_MERGE_KEY = "jiaobei_oauth_merge_guest_token";
+
+function formatTaipeiTime(iso: string, withSeconds = false): string {
+  try {
+    return new Date(iso).toLocaleString("zh-TW", {
+      timeZone: "Asia/Taipei",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      ...(withSeconds ? { second: "2-digit" } : {}),
+      hour12: false,
+    });
+  } catch {
+    return "";
+  }
+}
 
 function triggerHaptic(outcome: ApiThrowOutcome): void {
   if (typeof navigator === "undefined" || typeof navigator.vibrate !== "function") return;
@@ -898,40 +915,52 @@ export default function App() {
               <div className="h-px flex-1 bg-[#D4A456]/20" />
             </div>
 
-            {/* Social OAuth Buttons */}
-            <div className="flex flex-col items-center gap-2.5">
+            {/* Social OAuth Buttons (unified dark pill style & consistent width) */}
+            <div className="mx-auto flex w-full max-w-[320px] flex-col items-center gap-2.5">
               {GOOGLE_CLIENT_ID && (
-                <div className={authLoading ? "pointer-events-none opacity-60" : ""}>
+                <div
+                  className={`flex w-full justify-center overflow-hidden rounded-full ${
+                    authLoading ? "pointer-events-none opacity-60" : ""
+                  }`}
+                >
                   <GoogleLogin
+                    theme="filled_black"
+                    shape="pill"
+                    size="large"
+                    width="320"
+                    text="signin_with"
                     onSuccess={(cred) => void handleGoogleSuccess(cred.credential)}
                     onError={() => setAuthError("Google 登入視窗取消或發生錯誤")}
                   />
                 </div>
               )}
 
-              {(providers.github_client_id || providers.discord_client_id) && (
-                <div className="flex w-full gap-2">
-                  {providers.github_client_id && (
-                    <button
-                      type="button"
-                      disabled={authLoading}
-                      onClick={() => handleStartOAuthRedirect("github")}
-                      className="flex-1 rounded-xl border border-[#D4A456]/25 bg-[#24292F] py-2 text-xs font-bold text-white transition hover:brightness-110 disabled:opacity-50"
-                    >
-                      GitHub 登入
-                    </button>
-                  )}
-                  {providers.discord_client_id && (
-                    <button
-                      type="button"
-                      disabled={authLoading}
-                      onClick={() => handleStartOAuthRedirect("discord")}
-                      className="flex-1 rounded-xl border border-[#D4A456]/25 bg-[#5865F2] py-2 text-xs font-bold text-white transition hover:brightness-110 disabled:opacity-50"
-                    >
-                      Discord 登入
-                    </button>
-                  )}
-                </div>
+              {providers.github_client_id && (
+                <button
+                  type="button"
+                  disabled={authLoading}
+                  onClick={() => handleStartOAuthRedirect("github")}
+                  className="flex h-10 w-full items-center justify-center gap-2.5 rounded-full border border-white/15 bg-[#202124] px-4 text-sm font-medium text-[#F5EFE6] shadow-sm transition hover:border-[#D4A456]/50 hover:bg-[#2B2D31] disabled:opacity-50"
+                >
+                  <svg className="h-4 w-4 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 0.297C5.37 0.297 0 5.67 0 12.297c0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23A11.509 11.509 0 0 1 12 6.097c1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222 0 1.606-.015 2.898-.015 3.293 0 .322.216.694.825.576C20.565 22.092 24 17.592 24 12.297 24 5.67 18.627.297 12 .297z" />
+                  </svg>
+                  <span>使用 GitHub 登入</span>
+                </button>
+              )}
+
+              {providers.discord_client_id && (
+                <button
+                  type="button"
+                  disabled={authLoading}
+                  onClick={() => handleStartOAuthRedirect("discord")}
+                  className="flex h-10 w-full items-center justify-center gap-2.5 rounded-full border border-[#5865F2]/60 bg-[#5865F2] px-4 text-sm font-medium text-white shadow-sm transition hover:bg-[#4752C4] disabled:opacity-50"
+                >
+                  <svg className="h-4 w-4 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994.021-.041.001-.09-.041-.106a13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z" />
+                  </svg>
+                  <span>使用 Discord 登入</span>
+                </button>
               )}
 
               {authError && <p className="mt-1 text-xs text-red-400">{authError}</p>}
@@ -1039,21 +1068,32 @@ export default function App() {
                   </p>
                 )}
                 <div>
-                  <h3 className="mb-2 text-xs font-semibold text-[#D99B38]">近期擲筊紀錄</h3>
+                  <h3 className="mb-2 text-xs font-semibold text-[#D99B38]">近期擲筊紀錄（台灣時間 UTC+8）</h3>
                   {history?.recent_throws.length ? (
-                    <div className="flex flex-wrap gap-2">
+                    <div className="space-y-1.5">
                       {history.recent_throws.map((t) => (
-                        <span
+                        <div
                           key={t.id}
-                          className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${
-                            t.result === "shengjiao"
-                              ? "border-[#D99B38]/40 bg-[#2D1F14] text-[#E8B85B]"
-                              : "border-[#D4A456]/15 bg-[#201512] text-[#B5A798]"
-                          }`}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-[#D4A456]/15 bg-[#1D1310] px-3 py-2 text-xs"
                         >
-                          {OUTCOME_LABEL[t.result]}
-                          {t.result === "shengjiao" && ` #${t.streak_after}`}
-                        </span>
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              className={`shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                                t.result === "shengjiao"
+                                  ? "border-[#D99B38]/40 bg-[#2D1F14] text-[#E8B85B]"
+                                  : "border-[#D4A456]/15 bg-[#201512] text-[#B5A798]"
+                              }`}
+                            >
+                              {OUTCOME_LABEL[t.result]}
+                              {t.result === "shengjiao" && ` #${t.streak_after}`}
+                            </span>
+                            <span className="truncate text-[#C7B9A8]">{t.wish_text || "誠心祈願"}</span>
+                          </div>
+                          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-[#9C8D7E] tabular-nums">
+                            <Clock className="h-3 w-3" />
+                            {formatTaipeiTime(t.created_at, true)}
+                          </span>
+                        </div>
                       ))}
                     </div>
                   ) : (
@@ -1068,10 +1108,16 @@ export default function App() {
                       {history.top_streaks.map((s) => (
                         <div
                           key={s.id}
-                          className="flex items-center justify-between rounded-lg border border-[#D4A456]/15 bg-[#1D1310] px-3 py-2 text-xs"
+                          className="flex items-center justify-between gap-2 rounded-lg border border-[#D4A456]/15 bg-[#1D1310] px-3 py-2 text-xs"
                         >
-                          <span className="truncate text-[#DFD3C3]">{s.wish_text || "誠心祈願"}</span>
-                          <span className="font-bold text-[#E8B85B] tabular-nums">{s.streak_count} 連聖筊</span>
+                          <div className="min-w-0">
+                            <div className="truncate text-[#DFD3C3]">{s.wish_text || "誠心祈願"}</div>
+                            <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-[#9C8D7E] tabular-nums">
+                              <Clock className="h-3 w-3" />
+                              {formatTaipeiTime(s.achieved_at)}
+                            </div>
+                          </div>
+                          <span className="shrink-0 font-bold text-[#E8B85B] tabular-nums">{s.streak_count} 連聖筊</span>
                         </div>
                       ))}
                     </div>
