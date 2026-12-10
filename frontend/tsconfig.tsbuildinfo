@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/audio/woodsound.ts","./src/components/jiaobeiviewport.tsx","./src/components/jiaobeivisual.tsx","./src/components/leaderboardpanel.tsx","./src/lib/api.ts","./src/lib/sound.ts","./src/scene/jiaobeiscene.ts","./src/scene/models.ts","./src/scene/textures.ts","./src/types/jiaobei.ts"],"version":"5.9.3"}

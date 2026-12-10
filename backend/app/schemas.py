@@ -1,0 +1,96 @@
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+ThrowOutcome = Literal["shengjiao", "xiaojiao", "yinjiao"]
+LeaderboardPeriod = Literal["daily", "weekly", "all_time"]
+
+
+class UserPublic(BaseModel):
+    id: int
+    display_name: str
+    is_guest: bool
+    avatar_url: str | None = None
+    current_streak: int
+    best_streak: int = 0
+
+    model_config = {"from_attributes": True}
+
+
+class AuthResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserPublic
+
+
+class GuestLoginRequest(BaseModel):
+    display_name: str = Field(default="", max_length=32)
+
+
+class UpdateNameRequest(BaseModel):
+    display_name: str = Field(..., min_length=1, max_length=32)
+
+
+class GoogleLoginRequest(BaseModel):
+    credential: str = Field(..., min_length=10)
+
+
+class ThrowRequest(BaseModel):
+    wish_text: str | None = Field(default=None, max_length=200)
+
+
+class ThrowResponse(BaseModel):
+    result: ThrowOutcome
+    result_label: str
+    meaning: str
+    current_streak: int
+    ended_streak: int | None = None
+    is_new_personal_best: bool = False
+    best_streak: int
+    wish_text: str | None = None
+    created_at: datetime
+
+
+class ThrowLogItem(BaseModel):
+    id: int
+    result: ThrowOutcome
+    streak_after: int
+    wish_text: str | None = None
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class StreakRecordItem(BaseModel):
+    id: int
+    streak_count: int
+    wish_text: str | None = None
+    ended_by: str
+    achieved_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class GameHistoryResponse(BaseModel):
+    recent_throws: list[ThrowLogItem]
+    top_streaks: list[StreakRecordItem]
+
+
+class LeaderboardEntry(BaseModel):
+    rank: int
+    user_id: int
+    display_name: str
+    avatar_url: str | None = None
+    is_guest: bool
+    best_streak: int
+    is_active_streak: bool = False
+    achieved_at: datetime
+
+
+class LeaderboardResponse(BaseModel):
+    period: LeaderboardPeriod
+    period_label: str
+    timezone: str = "Asia/Taipei (UTC+8)"
+    entries: list[LeaderboardEntry]
+    my_rank: LeaderboardEntry | None = None
