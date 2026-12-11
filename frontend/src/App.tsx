@@ -4,13 +4,17 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Download,
   Flame,
   History,
+  KeyRound,
   Loader2,
   LogOut,
   Pencil,
   RotateCcw,
+  Share2,
   Shield,
+  Sparkles,
   Trophy,
   UserCheck,
   Volume2,
@@ -23,6 +27,7 @@ import { AdminPanel } from "./components/AdminPanel";
 import { JiaobeiViewport, type JiaobeiViewportHandle } from "./components/JiaobeiViewport";
 import { LeaderboardPanel } from "./components/LeaderboardPanel";
 import {
+  API_BASE,
   api,
   getStoredToken,
   setStoredToken,
@@ -34,6 +39,7 @@ import {
   type ThrowResponse,
   type UserPublic,
 } from "./lib/api";
+import { generateStreakCardDataUrl } from "./lib/shareCard";
 import {
   CAMERA_PRESETS,
   DIVINATION_META,
@@ -157,6 +163,20 @@ export default function App() {
   // Drawer state (leaderboard / history / admin)
   const [drawerOpen, setDrawerOpen] = useState<"leaderboard" | "history" | "admin" | null>(null);
   const [serverWaking, setServerWaking] = useState(false);
+
+  // Global SSE celebration banner
+  const [marqueeBanner, setMarqueeBanner] = useState<{ display_name: string; streak: number; wish_text?: string | null } | null>(null);
+
+  // Canvas share card modal
+  const [shareCardUrl, setShareCardUrl] = useState<string | null>(null);
+  const [shareCardStreak, setShareCardStreak] = useState<number>(0);
+
+  // Change password modal (for password-registered accounts)
+  const [pwModalOpen, setPwModalOpen] = useState(false);
+  const [currentPwInput, setCurrentPwInput] = useState("");
+  const [newPwInput, setNewPwInput] = useState("");
+  const [pwLoading, setPwLoading] = useState(false);
+  const [pwError, setPwError] = useState<string | null>(null);
   const [period, setPeriod] = useState<LeaderboardPeriod>("daily");
   const [leaderboard, setLeaderboard] = useState<LeaderboardResponse | null>(null);
   const [lbLoading, setLbLoading] = useState(false);
@@ -230,6 +250,27 @@ export default function App() {
       .then((res) => setProviders(res))
       .catch(() => {});
   }, [loginModalOpen]);
+
+  // Global SSE high-streak marquee subscription
+  useEffect(() => {
+    if (typeof EventSource === "undefined") return;
+    let hideTimer: number | null = null;
+    const es = new EventSource(`${API_BASE}/api/events/stream`);
+    es.addEventListener("high_streak", (ev: MessageEvent<string>) => {
+      try {
+        const data = JSON.parse(ev.data) as { display_name: string; streak: number; wish_text?: string | null };
+        setMarqueeBanner(data);
+        if (hideTimer) window.clearTimeout(hideTimer);
+        hideTimer = window.setTimeout(() => setMarqueeBanner(null), 7000);
+      } catch {
+        // Ignore malformed SSE payload
+      }
+    });
+    return () => {
+      if (hideTimer) window.clearTimeout(hideTimer);
+      es.close();
+    };
+  }, []);
 
   // Discover enabled OAuth providers & handle GitHub / Discord OAuth redirect callback
   useEffect(() => {
@@ -421,12 +462,72 @@ export default function App() {
     }
   };
 
+  const handleOpenShareCard = (streak: number, wish?: string | null, timestampIso?: string) => {
+    const url = generateStreakCardDataUrl({
+      displayName: user?.display_name || "虔誠香客",
+      streak,
+      wishText: wish,
+      timestampIso,
+      siteUrl: window.location.host || "taiwan-moon-blocks-simulator.vercel.app",
+    });
+    setShareCardStreak(streak);
+    setShareCardUrl(url);
+  };
+
+  const handleDownloadShareCard = () => {
+    if (!shareCardUrl) return;
+    const a = document.createElement("a");
+    a.href = shareCardUrl;
+    a.download = `jiaobei-${shareCardStreak}-streak.png`;
+    a.click();
+  };
+
+  const handleNativeShareCard = async () => {
+    if (!shareCardUrl) return;
+    try {
+      const res = await fetch(shareCardUrl);
+      const blob = await res.blob();
+      const file = new File([blob], `jiaobei-${shareCardStreak}-streak.png`, { type: "image/png" });
+      if (navigator.share && navigator.canShare?.({ files: [file] })) {
+        await navigator.share({
+          title: `我在臺灣擲筊模擬器連擲 ${shareCardStreak} 個聖筊！`,
+          text: `誠心祈願連擲 ${shareCardStreak} 聖筊，快來挑戰我的紀錄！`,
+          files: [file],
+        });
+        return;
+      }
+    } catch {
+      // Fall back to download if share canceled or unsupported
+    }
+    handleDownloadShareCard();
+  };
+
+  const handleChangePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwError(null);
+    setPwLoading(true);
+    try {
+      await api.changePassword(currentPwInput, newPwInput);
+      setPwModalOpen(false);
+      setCurrentPwInput("");
+      setNewPwInput("");
+      setAuthNotice("密碼已成功更新！");
+      window.setTimeout(() => setAuthNotice(null), 4000);
+    } catch (err) {
+      setPwError(err instanceof Error ? err.message : "修改密碼失敗");
+    } finally {
+      setPwLoading(false);
+    }
+  };
+
   const handleThrow = useCallback(async () => {
     if (isBusy) return;
 
     setThrowError(null);
     setSettledRes(null);
     setIsRequesting(true);
+    // Start lifting blocks immediately so user feels zero network latency
+    viewportRef.current?.beginLift();
 
     try {
       // Auto-create a DB-backed guest account if not yet created (excluded from leaderboards)
@@ -441,6 +542,7 @@ export default function App() {
       const sceneOutcome = mapServerToSceneOutcome(serverRes);
       viewportRef.current?.throwBlocks(sceneOutcome);
     } catch (err) {
+      viewportRef.current?.prepareBlocks();
       setThrowError(err instanceof Error ? err.message : "擲筊連線失敗，請稍後再試");
     } finally {
       setIsRequesting(false);
@@ -481,7 +583,7 @@ export default function App() {
       const target = e.target as HTMLElement | null;
       const isTyping =
         target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT");
-      if (isTyping || drawerOpen || loginModalOpen) return;
+      if (isTyping || drawerOpen || loginModalOpen || pwModalOpen || shareCardUrl) return;
 
       if (e.code === "Space") {
         e.preventDefault();
@@ -494,7 +596,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [drawerOpen, loginModalOpen, handlePrepare, handleThrow]);
+  }, [drawerOpen, loginModalOpen, pwModalOpen, shareCardUrl, handlePrepare, handleThrow]);
 
   const sceneType: DivinationResultType | null = settledRes
     ? settledRes.result === "shengjiao"
@@ -614,6 +716,19 @@ export default function App() {
                   </button>
                 </>
               )}
+              {user.has_password && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPwError(null);
+                    setPwModalOpen(true);
+                  }}
+                  title="修改密碼"
+                  className="text-[#B5A798] hover:text-[#E8B85B]"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleLogout}
@@ -670,6 +785,15 @@ export default function App() {
 
       {/* Top-Center Floating Result & Warmup Banner */}
       <div className="pointer-events-none fixed inset-x-0 top-16 z-10 flex flex-col items-center px-4 pt-3">
+        {marqueeBanner && (
+          <div className="pointer-events-auto mb-2 flex items-center gap-2 rounded-full border border-[#E8B85B]/70 bg-gradient-to-r from-[#5A120E]/95 via-[#8B1E18]/95 to-[#5A120E]/95 px-5 py-2 text-xs font-bold text-[#FFF3D1] shadow-2xl backdrop-blur animate-pulse">
+            <Sparkles className="h-4 w-4 text-[#FFD76A]" />
+            <span>
+              全服賀報：恭喜「{marqueeBanner.display_name}」連擲 {marqueeBanner.streak} 聖筊！
+            </span>
+          </div>
+        )}
+
         {serverWaking && (
           <div className="pointer-events-auto mb-2 flex items-center gap-2 rounded-xl border border-[#D99B38]/45 bg-[#21150F]/95 px-4 py-2 text-xs text-[#F5E6CC] shadow-xl backdrop-blur">
             <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E8B85B]" />
@@ -714,6 +838,22 @@ export default function App() {
               )}
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-[#DFD3C3] sm:text-sm">{settledRes.meaning}</p>
+            {(settledRes.current_streak >= 5 || (settledRes.ended_streak ?? 0) >= 5) && (
+              <button
+                type="button"
+                onClick={() =>
+                  handleOpenShareCard(
+                    Math.max(settledRes.current_streak, settledRes.ended_streak ?? 0),
+                    settledRes.wish_text,
+                    settledRes.created_at
+                  )
+                }
+                className="mt-2.5 inline-flex items-center gap-1.5 rounded-full border border-[#E8B85B]/60 bg-[#3B1912] px-4 py-1 text-xs font-bold text-[#FCE9B5] shadow transition hover:bg-[#522116]"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                生成連勝認證卡
+              </button>
+            )}
           </div>
         )}
 
@@ -1089,6 +1229,41 @@ export default function App() {
                     訪客擲筊紀錄會儲存在系統中供您查看，但不會列入排行榜；登入即可參與排行爭霸。
                   </p>
                 )}
+
+                {/* Personal Luck / Probability Stats */}
+                {history?.stats && history.stats.total_throws > 0 && (() => {
+                  const { total_throws, sheng_count, xiao_count, yin_count } = history.stats;
+                  const shengPct = Math.round((sheng_count / total_throws) * 1000) / 10;
+                  const xiaoPct = Math.round((xiao_count / total_throws) * 1000) / 10;
+                  const yinPct = Math.round((yin_count / total_throws) * 1000) / 10;
+                  return (
+                    <div className="rounded-xl border border-[#D4A456]/25 bg-[#1D1310] p-3.5">
+                      <div className="mb-2 flex items-center justify-between text-xs">
+                        <span className="font-semibold text-[#D99B38]">個人運勢統計</span>
+                        <span className="text-[#B5A798] tabular-nums">總計 {total_throws} 擲</span>
+                      </div>
+                      <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-[#110B09]">
+                        <div style={{ width: `${shengPct}%` }} className="bg-[#D99B38]" title={`聖筊 ${shengPct}%`} />
+                        <div style={{ width: `${xiaoPct}%` }} className="bg-[#9E8B76]" title={`笑筊 ${xiaoPct}%`} />
+                        <div style={{ width: `${yinPct}%` }} className="bg-[#7A2A22]" title={`陰筊 ${yinPct}%`} />
+                      </div>
+                      <div className="mt-2 grid grid-cols-3 gap-2 text-[11px] tabular-nums">
+                        <div>
+                          <span className="font-bold text-[#E8B85B]">聖筊 {shengPct}%</span>
+                          <div className="text-[#8C7D70]">{sheng_count} 次（理論 50%）</div>
+                        </div>
+                        <div>
+                          <span className="font-bold text-[#DFD3C3]">笑筊 {xiaoPct}%</span>
+                          <div className="text-[#8C7D70]">{xiao_count} 次（理論 25%）</div>
+                        </div>
+                        <div>
+                          <span className="font-bold text-[#C96B5E]">陰筊 {yinPct}%</span>
+                          <div className="text-[#8C7D70]">{yin_count} 次（理論 25%）</div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
                 <div>
                   <h3 className="mb-2 text-xs font-semibold text-[#D99B38]">近期擲筊紀錄（台灣時間 UTC+8）</h3>
                   {history?.recent_throws.length ? (
@@ -1139,7 +1314,17 @@ export default function App() {
                               {formatTaipeiTime(s.achieved_at)}
                             </div>
                           </div>
-                          <span className="shrink-0 font-bold text-[#E8B85B] tabular-nums">{s.streak_count} 連聖筊</span>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span className="font-bold text-[#E8B85B] tabular-nums">{s.streak_count} 連聖筊</span>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenShareCard(s.streak_count, s.wish_text, s.achieved_at)}
+                              title="生成連勝認證卡"
+                              className="rounded-md border border-[#D4A456]/30 bg-[#241814] p-1 text-[#E8B85B] hover:border-[#D99B38]"
+                            >
+                              <Share2 className="h-3 w-3" />
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1149,6 +1334,90 @@ export default function App() {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Share Certificate Card Preview Modal */}
+      {shareCardUrl && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="relative flex w-full max-w-sm flex-col items-center rounded-2xl border border-[#D4A456]/45 bg-[#18100D] p-5 shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setShareCardUrl(null)}
+              className="absolute right-4 top-4 text-[#B5A798] hover:text-white"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <h3 className="mb-3 font-display text-lg font-bold text-[#FCE9B5]">聖筊連勝認證卡</h3>
+            <img
+              src={shareCardUrl}
+              alt="聖筊連勝認證卡"
+              className="max-h-[60vh] w-auto rounded-xl border border-[#D4A456]/35 shadow-lg"
+            />
+            <div className="mt-4 flex w-full gap-2.5">
+              <button
+                type="button"
+                onClick={handleDownloadShareCard}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#D4A456]/40 bg-[#241814] py-2.5 text-xs font-bold text-[#F5EFE6] hover:border-[#D99B38]"
+              >
+                <Download className="h-4 w-4" />
+                下載圖片
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleNativeShareCard()}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#A91F1A] py-2.5 text-xs font-bold text-white hover:bg-[#8E1814]"
+              >
+                <Share2 className="h-4 w-4" />
+                分享戰績
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Change Password Modal */}
+      {pwModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="relative w-full max-w-md rounded-2xl border border-[#D4A456]/40 bg-[#1B120F] p-6 shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setPwModalOpen(false)}
+              className="absolute right-4 top-4 text-[#B5A798] hover:text-white"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <h2 className="font-display text-xl font-bold text-[#F5EFE6]">修改密碼</h2>
+            <p className="mt-1 text-xs text-[#B5A798]">請輸入目前密碼與新密碼（至少 6 字元）。</p>
+            <form onSubmit={(e) => void handleChangePasswordSubmit(e)} className="mt-4 flex flex-col gap-3">
+              <input
+                type="password"
+                required
+                value={currentPwInput}
+                onChange={(e) => setCurrentPwInput(e.target.value)}
+                placeholder="目前密碼"
+                className="rounded-xl border border-[#D4A456]/30 bg-[#110B09] px-3.5 py-2.5 text-sm text-[#F5EFE6] placeholder-[#7B6B5D] focus:border-[#D99B38] focus:outline-none"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                maxLength={128}
+                value={newPwInput}
+                onChange={(e) => setNewPwInput(e.target.value)}
+                placeholder="新密碼（至少 6 字元）"
+                className="rounded-xl border border-[#D4A456]/30 bg-[#110B09] px-3.5 py-2.5 text-sm text-[#F5EFE6] placeholder-[#7B6B5D] focus:border-[#D99B38] focus:outline-none"
+              />
+              {pwError && <p className="text-xs text-red-400">{pwError}</p>}
+              <button
+                type="submit"
+                disabled={pwLoading}
+                className="mt-1 rounded-xl bg-[#A91F1A] py-2.5 text-sm font-bold text-white transition hover:bg-[#8E1814] disabled:opacity-50"
+              >
+                {pwLoading ? "更新中..." : "確認修改密碼"}
+              </button>
+            </form>
           </div>
         </div>
       )}

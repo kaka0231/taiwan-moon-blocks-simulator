@@ -4,16 +4,27 @@ import time
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .auth import get_current_user, get_user_best_streak
 from .database import get_db
+from .events import broadcaster
 from .models import StreakRecord, ThrowLog, User
-from .schemas import GameHistoryResponse, StreakRecordItem, ThrowLogItem, ThrowOutcome, ThrowRequest, ThrowResponse
+from .schemas import (
+    GameHistoryResponse,
+    PersonalThrowStats,
+    StreakRecordItem,
+    ThrowLogItem,
+    ThrowOutcome,
+    ThrowRequest,
+    ThrowResponse,
+)
 
 router = APIRouter(prefix="/api/game", tags=["game"])
 
 THROW_COOLDOWN_SECONDS = 0.8
+BROADCAST_STREAK_THRESHOLD = 8
 _cooldown_lock = threading.Lock()
 _last_throw_monotonic: dict[int, float] = {}
 
@@ -111,6 +122,23 @@ def throw_jiaobei(
     db.commit()
     db.refresh(user)
 
+    # Broadcast global celebration marquee via SSE when a logged-in non-hidden player hits 8+ streak
+    if (
+        outcome == "shengjiao"
+        and not user.is_guest
+        and not user.is_hidden
+        and user.current_streak >= BROADCAST_STREAK_THRESHOLD
+    ):
+        broadcaster.publish(
+            "high_streak",
+            {
+                "display_name": user.display_name,
+                "streak": user.current_streak,
+                "wish_text": effective_wish,
+                "created_at": now.isoformat(),
+            },
+        )
+
     label, meaning = OUTCOME_METADATA[outcome]
     best_streak = get_user_best_streak(db, user)
 
@@ -146,7 +174,24 @@ def get_game_history(
         .limit(10)
         .all()
     )
+    count_rows = (
+        db.query(ThrowLog.result, func.count(ThrowLog.id))
+        .filter(ThrowLog.user_id == user.id)
+        .group_by(ThrowLog.result)
+        .all()
+    )
+    counts = {res: int(cnt) for res, cnt in count_rows}
+    sheng_count = counts.get("shengjiao", 0)
+    xiao_count = counts.get("xiaojiao", 0)
+    yin_count = counts.get("yinjiao", 0)
+    stats = PersonalThrowStats(
+        total_throws=sheng_count + xiao_count + yin_count,
+        sheng_count=sheng_count,
+        xiao_count=xiao_count,
+        yin_count=yin_count,
+    )
     return GameHistoryResponse(
         recent_throws=[ThrowLogItem.model_validate(item) for item in recent_throws],
         top_streaks=[StreakRecordItem.model_validate(item) for item in top_streaks],
+        stats=stats,
     )

@@ -6,6 +6,7 @@ export interface UserPublic {
   display_name: string;
   is_guest: boolean;
   is_admin?: boolean;
+  has_password?: boolean;
   avatar_url: string | null;
   current_streak: number;
   best_streak: number;
@@ -52,9 +53,17 @@ export interface StreakRecordItem {
   achieved_at: string;
 }
 
+export interface PersonalThrowStats {
+  total_throws: number;
+  sheng_count: number;
+  xiao_count: number;
+  yin_count: number;
+}
+
 export interface GameHistoryResponse {
   recent_throws: ThrowLogItem[];
   top_streaks: StreakRecordItem[];
+  stats: PersonalThrowStats;
 }
 
 export interface LeaderboardEntry {
@@ -127,7 +136,7 @@ export interface AdminUsersPageResponse {
 }
 
 const RAW_API_URL = (import.meta.env.VITE_API_URL as string | undefined) || "http://localhost:8000";
-const API_BASE = RAW_API_URL.replace(/\/+$/, "");
+export const API_BASE = RAW_API_URL.replace(/\/+$/, "");
 const TOKEN_KEY = "jiaobei_access_token";
 
 export function getStoredToken(): string | null {
@@ -254,6 +263,15 @@ export const api = {
     request<UserPublic>("/api/auth/me", {
       method: "PATCH",
       body: JSON.stringify({ display_name: displayName }),
+    }),
+
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<{ status: string }>("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({
+        current_password: currentPassword,
+        new_password: newPassword,
+      }),
     }),
 
   throwJiaobei: (wishText?: string) =>

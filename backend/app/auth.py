@@ -19,6 +19,7 @@ from .ratelimit import SlidingWindowRateLimiter, get_client_ip
 from .schemas import (
     AuthProvidersResponse,
     AuthResponse,
+    ChangePasswordRequest,
     GoogleLoginRequest,
     GuestLoginRequest,
     OAuthCodeLoginRequest,
@@ -91,6 +92,7 @@ def to_user_public(db: Session, user: User) -> UserPublic:
         display_name=user.display_name,
         is_guest=user.is_guest,
         is_admin=is_user_admin(user),
+        has_password=bool(user.password_hash),
         avatar_url=user.avatar_url,
         current_streak=user.current_streak,
         best_streak=get_user_best_streak(db, user),
@@ -497,3 +499,20 @@ def update_my_name(
     db.commit()
     db.refresh(user)
     return to_user_public(db, user)
+
+
+@router.post("/change-password")
+def change_password(
+    body: ChangePasswordRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    if user.is_guest or not user.password_hash:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="此帳號未設定密碼，請使用原本的第三方方式登入")
+    if not verify_password(body.current_password, user.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="目前密碼錯誤")
+    if body.current_password == body.new_password:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="新密碼不能與目前密碼相同")
+    user.password_hash = hash_password(body.new_password)
+    db.commit()
+    return {"status": "ok"}

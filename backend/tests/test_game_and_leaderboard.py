@@ -413,3 +413,61 @@ def test_security_hardening_regressions(client, monkeypatch):
     assert test_client.post("/api/auth/login", json={"account": "boss@example.com", "password": "bad"}).status_code == 401
     assert test_client.post("/api/auth/login", json={"account": "boss@example.com", "password": "bad"}).status_code == 429
 
+
+def test_personal_stats_change_password_and_sse_broadcast(client, monkeypatch):
+    test_client, _ = client
+    monkeypatch.setattr("app.game.THROW_COOLDOWN_SECONDS", 0)
+
+    # Register password user
+    reg = test_client.post(
+        "/api/auth/register",
+        json={"account": "pw_user", "password": "oldpassword", "display_name": "改密碼玩家"},
+    )
+    assert reg.status_code == 200
+    assert reg.json()["user"]["has_password"] is True
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    # Change password validation & success
+    bad_pw = test_client.post(
+        "/api/auth/change-password",
+        json={"current_password": "wrong", "new_password": "newpassword123"},
+        headers=headers,
+    )
+    assert bad_pw.status_code == 401
+
+    ok_pw = test_client.post(
+        "/api/auth/change-password",
+        json={"current_password": "oldpassword", "new_password": "newpassword123"},
+        headers=headers,
+    )
+    assert ok_pw.status_code == 200
+
+    assert test_client.post("/api/auth/login", json={"account": "pw_user", "password": "oldpassword"}).status_code == 401
+    assert test_client.post("/api/auth/login", json={"account": "pw_user", "password": "newpassword123"}).status_code == 200
+
+    # Capture SSE broadcast when reaching 8 consecutive Shengjiao
+    published: list[tuple[str, dict]] = []
+    monkeypatch.setattr("app.game.broadcaster.publish", lambda ev, data: published.append((ev, data)))
+    monkeypatch.setattr("app.game.roll_jiaobei", lambda: "shengjiao")
+    for _ in range(8):
+        assert test_client.post("/api/game/throw", json={"wish_text": "大吉大利"}, headers=headers).status_code == 200
+
+    assert len(published) == 1
+    assert published[0][0] == "high_streak"
+    assert published[0][1]["streak"] == 8
+    assert published[0][1]["display_name"] == "改密碼玩家"
+
+    # Throw 1 xiaojiao and 1 yinjiao, then verify personal stats
+    outcomes = iter(["xiaojiao", "yinjiao"])
+    monkeypatch.setattr("app.game.roll_jiaobei", lambda: next(outcomes))
+    assert test_client.post("/api/game/throw", json={}, headers=headers).status_code == 200
+    assert test_client.post("/api/game/throw", json={}, headers=headers).status_code == 200
+
+    hist = test_client.get("/api/game/history", headers=headers).json()
+    assert hist["stats"] == {
+        "total_throws": 10,
+        "sheng_count": 8,
+        "xiao_count": 1,
+        "yin_count": 1,
+    }
+

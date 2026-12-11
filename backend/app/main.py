@@ -8,6 +8,7 @@ from .admin import router as admin_router
 from .auth import router as auth_router
 from .config import settings
 from .database import Base, engine
+from .events import router as events_router
 from .game import router as game_router
 from .leaderboard import router as leaderboard_router
 
@@ -81,6 +82,7 @@ app.include_router(auth_router)
 app.include_router(game_router)
 app.include_router(leaderboard_router)
 app.include_router(admin_router)
+app.include_router(events_router)
 
 
 @app.get("/api/health")

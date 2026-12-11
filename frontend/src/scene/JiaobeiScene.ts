@@ -370,9 +370,19 @@ export class JiaobeiScene {
   }
 
   public prepareBlocks(): void {
-    if (this.phase === 'tossing' || this.phase === 'lifting') return;
+    if (this.phase === 'tossing') return;
     this.activeOutcome = null;
     this.setPhase('idle_held');
+    templeAudio.playPrepareTap();
+  }
+
+  /**
+   * Immediately start lifting the blocks into prayer pose while waiting for backend RNG response.
+   */
+  public beginLift(): void {
+    if (this.phase === 'tossing' || this.phase === 'lifting') return;
+    this.activeOutcome = null;
+    this.setPhase('lifting');
     templeAudio.playPrepareTap();
   }
 
@@ -380,11 +390,14 @@ export class JiaobeiScene {
    * Triggers a physically choreographed 3D Taiwanese Jiaobei toss toward the predetermined authentic outcome.
    */
   public throwBlocks(outcome: ThrowOutcome): void {
-    if (this.phase === 'lifting' || this.phase === 'tossing') return;
+    if (this.phase === 'tossing') return;
 
+    const alreadyLifting = this.phase === 'lifting' && this.activeOutcome === null;
     this.activeOutcome = outcome;
-    this.setPhase('lifting');
-    templeAudio.playPrepareTap();
+    if (!alreadyLifting) {
+      this.setPhase('lifting');
+      templeAudio.playPrepareTap();
+    }
 
     const sides: [BlockSide, BlockSide] = [outcome.leftSide, outcome.rightSide];
 
@@ -489,7 +502,7 @@ export class JiaobeiScene {
         _eulerA.set(0.32 - ease * 0.5, sign * -0.25, sign * (1.18 - ease * 0.28), 'YXZ');
         this.phys[i].quat.setFromEuler(_eulerA);
       }
-      if (t >= 1) {
+      if (t >= 1 && this.activeOutcome !== null) {
         this.launchTossPhysics();
         this.setPhase('tossing');
       }

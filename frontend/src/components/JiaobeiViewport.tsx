@@ -8,6 +8,7 @@ import type {
 } from '../types/jiaobei';
 
 export interface JiaobeiViewportHandle {
+  beginLift: () => void;
   throwBlocks: (outcome: ThrowOutcome) => void;
   prepareBlocks: () => void;
   setCameraPreset: (preset: CameraPreset) => void;
@@ -35,6 +36,13 @@ export const JiaobeiViewport = forwardRef<JiaobeiViewportHandle, JiaobeiViewport
     useImperativeHandle(
       ref,
       () => ({
+        beginLift: () => {
+          if (sceneRef.current) {
+            sceneRef.current.beginLift();
+          } else {
+            onPhaseChangeRef.current('lifting');
+          }
+        },
         throwBlocks: (outcome: ThrowOutcome) => {
           if (sceneRef.current) {
             sceneRef.current.throwBlocks(outcome);

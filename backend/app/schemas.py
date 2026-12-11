@@ -12,6 +12,7 @@ class UserPublic(BaseModel):
     display_name: str
     is_guest: bool
     is_admin: bool = False
+    has_password: bool = False
     avatar_url: str | None = None
     current_streak: int
     best_streak: int = 0
@@ -58,6 +59,11 @@ class PasswordLoginRequest(BaseModel):
     merge_guest_token: str | None = None
 
 
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
 class OAuthCodeLoginRequest(BaseModel):
     code: str = Field(..., min_length=4)
     redirect_uri: str = Field(..., min_length=8, max_length=512)
@@ -100,9 +106,17 @@ class StreakRecordItem(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class PersonalThrowStats(BaseModel):
+    total_throws: int = 0
+    sheng_count: int = 0
+    xiao_count: int = 0
+    yin_count: int = 0
+
+
 class GameHistoryResponse(BaseModel):
     recent_throws: list[ThrowLogItem]
     top_streaks: list[StreakRecordItem]
+    stats: PersonalThrowStats
 
 
 class LeaderboardEntry(BaseModel):
