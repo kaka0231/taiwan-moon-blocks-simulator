@@ -251,12 +251,13 @@ export default function App() {
       .catch(() => {});
   }, [loginModalOpen]);
 
-  // Global SSE high-streak marquee subscription
+  // Global SSE high-streak marquee subscription (pause when tab is hidden to save battery & server hours)
   useEffect(() => {
     if (typeof EventSource === "undefined") return;
     let hideTimer: number | null = null;
-    const es = new EventSource(`${API_BASE}/api/events/stream`);
-    es.addEventListener("high_streak", (ev: MessageEvent<string>) => {
+    let es: EventSource | null = null;
+
+    const handleHighStreak = (ev: MessageEvent<string>) => {
       try {
         const data = JSON.parse(ev.data) as { display_name: string; streak: number; wish_text?: string | null };
         setMarqueeBanner(data);
@@ -265,10 +266,36 @@ export default function App() {
       } catch {
         // Ignore malformed SSE payload
       }
-    });
-    return () => {
-      if (hideTimer) window.clearTimeout(hideTimer);
+    };
+
+    const connect = () => {
+      if (es || document.visibilityState === "hidden") return;
+      es = new EventSource(`${API_BASE}/api/events/stream`);
+      es.addEventListener("high_streak", handleHighStreak);
+    };
+
+    const disconnect = () => {
+      if (!es) return;
+      es.removeEventListener("high_streak", handleHighStreak);
       es.close();
+      es = null;
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        disconnect();
+      } else {
+        connect();
+      }
+    };
+
+    connect();
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      if (hideTimer) window.clearTimeout(hideTimer);
+      disconnect();
     };
   }, []);
 
@@ -342,6 +369,13 @@ export default function App() {
   useEffect(() => {
     void fetchLeaderboard(period);
   }, [period, fetchLeaderboard]);
+
+  // Lazy-load personal history only when the history drawer is open
+  useEffect(() => {
+    if (drawerOpen === "history") {
+      void fetchHistory();
+    }
+  }, [drawerOpen, user?.id, fetchHistory]);
 
   const handleToggleMute = useCallback(() => {
     setMuted((prev) => {
@@ -568,8 +602,10 @@ export default function App() {
       templeAudio.playTempleChime();
     }
     void fetchLeaderboard(period);
-    void fetchHistory();
-  }, [fetchHistory, fetchLeaderboard, period]);
+    if (drawerOpen === "history") {
+      void fetchHistory();
+    }
+  }, [drawerOpen, fetchHistory, fetchLeaderboard, period]);
 
   const handlePrepare = useCallback(() => {
     if (isBusy) return;

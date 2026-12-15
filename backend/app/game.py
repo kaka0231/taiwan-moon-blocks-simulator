@@ -110,43 +110,46 @@ def throw_jiaobei(
         user.current_streak = 0
         user.current_streak_updated_at = now
 
+    new_streak = user.current_streak
+    best_streak = max(previous_best, new_streak)
+    should_broadcast = (
+        outcome == "shengjiao"
+        and not user.is_guest
+        and not user.is_hidden
+        and new_streak >= BROADCAST_STREAK_THRESHOLD
+    )
+    broadcast_display_name = user.display_name
+
     db.add(
         ThrowLog(
             user_id=user.id,
             result=outcome,
-            streak_after=user.current_streak,
+            streak_after=new_streak,
             wish_text=effective_wish,
             created_at=now,
         )
     )
     db.commit()
-    db.refresh(user)
 
     # Broadcast global celebration marquee via SSE when a logged-in non-hidden player hits 8+ streak
-    if (
-        outcome == "shengjiao"
-        and not user.is_guest
-        and not user.is_hidden
-        and user.current_streak >= BROADCAST_STREAK_THRESHOLD
-    ):
+    if should_broadcast:
         broadcaster.publish(
             "high_streak",
             {
-                "display_name": user.display_name,
-                "streak": user.current_streak,
+                "display_name": broadcast_display_name,
+                "streak": new_streak,
                 "wish_text": effective_wish,
                 "created_at": now.isoformat(),
             },
         )
 
     label, meaning = OUTCOME_METADATA[outcome]
-    best_streak = get_user_best_streak(db, user)
 
     return ThrowResponse(
         result=outcome,
         result_label=label,
         meaning=meaning,
-        current_streak=user.current_streak,
+        current_streak=new_streak,
         ended_streak=ended_streak,
         is_new_personal_best=is_new_best,
         best_streak=best_streak,

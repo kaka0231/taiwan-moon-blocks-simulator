@@ -22,7 +22,7 @@ jobs:
       - name: Install backend dependencies
         run: pip install -r requirements.txt
       - name: Run pytest
-        run: pytest -v
+        run: python -m pytest -v
 
   frontend-build:
     runs-on: ubuntu-latest
