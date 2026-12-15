@@ -43,36 +43,3 @@ Copy-Item .env.example .env.local
 npm run dev
 ```
 前端預設運行於 `http://localhost:5173`。
-
----
-
-## 部署指南：Vercel + Render
-
-### 1. 部署後端到 Render
-1. 將專案推上 GitHub。
-2. 在 Render 建立 **PostgreSQL** 資料庫，複製其 Internal/External `DATABASE_URL`。
-3. 在 Render 建立 **Web Service**，連接同一個 GitHub 倉庫：
-   - **Root Directory**: `backend`
-   - **Build Command**: `pip install -r requirements.txt`
-   - **Start Command**: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-4. 在 Render **Environment Variables** 設定：
-   - `DATABASE_URL`: 你的 PostgreSQL 連線字串
-   - `JWT_SECRET`: 一串隨機長密鑰
-   - `GOOGLE_CLIENT_ID`: （選填）Google Cloud Console 申請的 Client ID
-   - `FRONTEND_ORIGINS`: 先填 `http://localhost:5173`，待 Vercel 部署完成後補上 Vercel 網址（逗號分隔）
-
-### 2. 部署前端到 Vercel
-1. 在 Vercel Import 同一個 GitHub 倉庫：
-   - **Root Directory**: `frontend`
-   - **Framework Preset**: `Vite`
-2. 在 Vercel **Environment Variables** 設定：
-   - `VITE_API_URL`: 你的 Render 後端網址（例如 `https://jiaobei-api.onrender.com`，結尾不要加 `/`）
-   - `VITE_GOOGLE_CLIENT_ID`: （選填）與後端相同的 Google Client ID
-3. 部署完成後，回到 Render 將 Vercel 網址加入 `FRONTEND_ORIGINS`（例如 `http://localhost:5173,https://your-app.vercel.app`）以放行 CORS。
-
-### 3. Google Cloud Console 設定（啟用 Google 登入時）
-1. 至 [Google Cloud Console](https://console.cloud.google.com/) → **APIs & Services** → **Credentials** → 建立 **OAuth 2.0 Client ID**（Web application）。
-2. 在 **Authorized JavaScript origins** 加入：
-   - `http://localhost:5173`
-   - `https://your-app.vercel.app`
-3. 將產生的 Client ID 分別填入前後端的環境變量即可。
